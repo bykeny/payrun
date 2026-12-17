@@ -13,5 +13,13 @@ This log tracks how AI suggestions were evaluated, modified, or overridden while
   - **CSV import audit granularity**: Clarified that replacing all lines writes a single audit log entry capturing before/after line counts rather than per-line noise.
   - **Auth labeling**: Required explicit "demo-only" labeling on the email-only login in both the UI and README.
 
+## Milestone 2: Data Layer & Domain Logic
+- **Accepted**:
+  - Drizzle ORM schema with Postgres `CHECK` constraints (`pay_day` 1..28, `period_month` first-of-month, `client_approver` client scope, non-negative minor-unit money columns) and composite primary key `(payroll_run_id, key)` on `idempotency_keys`.
+  - Pure `evaluateTransition` state machine module isolated from HTTP/DB concerns, with exhaustive unit tests across all status/action/role combinations and separation-of-duties (`approvedBy !== actor.id` on `pay`).
+  - Illustrative `countryRules.ts` module using basis-point rates (`bps`) and integer rounding (`Math.round`) to keep all monetary math in minor units (`cents`).
+- **Adjusted**:
+  - Made `seedDatabase` fully idempotent via `onConflictDoNothing` and line/audit insertion guarded on newly created runs so re-running `db:seed` is safe.
+
 ## Personal Notes
 - *(Add your own interview talking points and observations here.)*

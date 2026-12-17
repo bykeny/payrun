@@ -13,7 +13,10 @@
     "lint": "eslint .",
     "test": "npm --workspace=apps/api run test",
     "db:up": "docker compose up -d db",
-    "db:down": "docker compose down"
+    "db:down": "docker compose down",
+    "db:generate": "npm --workspace=apps/api run db:generate",
+    "db:migrate": "npm --workspace=apps/api run db:migrate",
+    "db:seed": "npm --workspace=apps/api run db:seed"
   },
   "devDependencies": {
     "@eslint/js": "^9.20.0",
