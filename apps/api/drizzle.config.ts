@@ -7,6 +7,6 @@ export default defineConfig({
   dbCredentials: {
     url:
       process.env.DATABASE_URL ??
-      "postgres://payrun:payrun@localhost:5432/payrun",
+      "postgres://payrun:payrun@localhost:5433/payrun",
   },
 });

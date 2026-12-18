@@ -11,11 +11,16 @@ describe("GET /api/health", () => {
     expect(res.body).toEqual({ status: "ok", service: "payrun-api" });
   });
 
-  it("returns 404 json for unknown routes", async () => {
+  it("returns structured 404 json for unknown routes", async () => {
     const app = createApp();
     const res = await request(app).get("/api/does-not-exist");
 
     expect(res.status).toBe(404);
-    expect(res.body).toEqual({ error: "Not found" });
+    expect(res.body).toEqual({
+      error: {
+        code: "NOT_FOUND",
+        message: "Not found",
+      },
+    });
   });
 });

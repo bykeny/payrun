@@ -12,6 +12,8 @@
     "typecheck": "npm run typecheck --workspaces",
     "lint": "eslint .",
     "test": "npm --workspace=apps/api run test",
+    "test:unit": "npm --workspace=apps/api run test:unit",
+    "test:integration": "npm --workspace=apps/api run test:integration",
     "db:up": "docker compose up -d db",
     "db:down": "docker compose down",
     "db:generate": "npm --workspace=apps/api run db:generate",

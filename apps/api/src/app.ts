@@ -1,9 +1,15 @@
 import cookieParser from "cookie-parser";
 import cors from "cors";
-import express, { type NextFunction, type Request, type Response } from "express";
+import express from "express";
 import { config } from "./config";
+import { db as defaultDb, type Database } from "./db";
+import { errorMiddleware, sendError } from "./http/errors";
+import { createAdminRouter } from "./routes/admin";
+import { createAuthRouter } from "./routes/auth";
+import { createDashboardRouter } from "./routes/dashboard";
+import { createRunsRouter } from "./routes/runs";
 
-export function createApp() {
+export function createApp(database: Database = defaultDb) {
   const app = express();
 
   app.use(
@@ -19,14 +25,16 @@ export function createApp() {
     res.json({ status: "ok", service: "payrun-api" });
   });
 
+  app.use("/api/auth", createAuthRouter(database));
+  app.use("/api/dashboard", createDashboardRouter(database));
+  app.use("/api/runs", createRunsRouter(database));
+  app.use("/api", createAdminRouter(database));
+
   app.use((_req, res) => {
-    res.status(404).json({ error: "Not found" });
+    sendError(res, 404, "NOT_FOUND", "Not found");
   });
 
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    console.error("Unhandled API error:", err);
-    res.status(500).json({ error: "Internal server error" });
-  });
+  app.use(errorMiddleware);
 
   return app;
 }

@@ -21,5 +21,14 @@ This log tracks how AI suggestions were evaluated, modified, or overridden while
 - **Adjusted**:
   - Made `seedDatabase` fully idempotent via `onConflictDoNothing` and line/audit insertion guarded on newly created runs so re-running `db:seed` is safe.
 
+## Milestone 3: Core API & Postgres Integration Tests
+- **Accepted**:
+  - Structured JSON error middleware returning `{ error: { code, message, details? } }` across custom `AppError`, Zod validation errors, and Drizzle-wrapped Postgres constraints (`err.cause.code`).
+  - SQL optimistic locking (`UPDATE ... WHERE id = $1 AND version = $2 RETURNING *`) on transitions and line mutations, returning `409 STALE_VERSION` on 0 updated rows.
+  - Single-transaction guarantees tying every run creation, line edit, and transition to its `audit_logs` row.
+- **Clarified**:
+  - Cross-client access by a `client_approver` returns `404 NOT_FOUND` (rather than `403`) on run detail, audit, transition, and client-filtered employee endpoints to avoid leaking existence of other clients' runs.
+  - Mapped Docker Compose Postgres to host port `5433` (`5433:5432`) after discovering a pre-existing local Windows Postgres instance listening on `5432`.
+
 ## Personal Notes
 - *(Add your own interview talking points and observations here.)*
