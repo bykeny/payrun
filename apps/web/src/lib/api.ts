@@ -351,9 +351,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ version }),
     }),
-  payRun: (id: string, version: number) =>
+  payRun: (id: string, version: number, idempotencyKey: string) =>
     apiFetch<{ run: PayrollRun }>(`/api/runs/${id}/pay`, {
       method: "POST",
+      headers: {
+        "Idempotency-Key": idempotencyKey,
+      },
       body: JSON.stringify({ version }),
     }),
 };

@@ -21,7 +21,7 @@
 ## 4. Idempotency Key on `Mark as Paid`
 - **Problem**: Network retries or double-clicks on "Mark as Paid" must never disburse or mark a payroll run paid twice, nor silently succeed if a key is reused with a different payload.
 - **Options considered**: Rely only on the `approved → paid` transition check (returns `409` on retry, forcing client recovery), or store idempotency records per run.
-- **Choice**: Require an `Idempotency-Key` header keyed as a composite `(payroll_run_id, key)` alongside a SHA-256 `request_hash`; matching retries replay the stored response, while reusing a key with a different request body returns `422 Unprocessable Entity`.
+- **Choice**: Require an `Idempotency-Key` header keyed as a composite `(payroll_run_id, key)` alongside a SHA-256 `request_hash` (canonicalized JSON body). Inside a single DB transaction, lock the run row with `SELECT ... FOR UPDATE` so concurrent double-clicks serialize; matching retries replay the stored response (`Idempotency-Replayed: true`), while reusing a key with a different request body returns `422 Unprocessable Entity`.
 - **Trade-off**: Adds an `idempotency_keys` table and payload hashing, but makes payment retries safe, deterministic, and resistant to key misuse.
 
 ## 5. All-or-Nothing Transactional CSV Import

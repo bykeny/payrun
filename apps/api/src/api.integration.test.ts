@@ -264,6 +264,7 @@ describe("PayRun API integration (PostgreSQL)", () => {
       // Pay by ops (v7 -> v8)
       const payRes = await ops
         .post(`/api/runs/${runId}/pay`)
+        .set("Idempotency-Key", "lifecycle-ops-pay")
         .send({ version: 7 });
       expect(payRes.status).toBe(200);
       expect(payRes.body.run.status).toBe("paid");
@@ -300,6 +301,7 @@ describe("PayRun API integration (PostgreSQL)", () => {
 
       const payRes = await admin
         .post(`/api/runs/${run.id}/pay`)
+        .set("Idempotency-Key", "admin-pay-test")
         .send({ version: approveRes.body.run.version });
       expect(payRes.status).toBe(200);
       expect(payRes.body.run.status).toBe("paid");
@@ -343,9 +345,14 @@ describe("PayRun API integration (PostgreSQL)", () => {
         const allowedRole = TRANSITION_RULES[action].allowedRoles[0]!;
         const agent = await loginAs(ROLE_EMAIL[allowedRole]);
 
-        const res = await agent
-          .post(`/api/runs/${run.id}/${action}`)
-          .send({ version: run.version, comment: "Valid comment" });
+        const req = agent.post(`/api/runs/${run.id}/${action}`);
+        if (action === "pay") {
+          req.set("Idempotency-Key", `invalid-${status}-${action}`);
+        }
+        const res = await req.send({
+          version: run.version,
+          comment: "Valid comment",
+        });
 
         expect(res.status).toBe(409);
         expect(res.body.error.code).toBe("INVALID_TRANSITION");
@@ -427,6 +434,7 @@ describe("PayRun API integration (PostgreSQL)", () => {
       // Stale pay
       const stalePay = await ops
         .post(`/api/runs/${submittedRun.id}/pay`)
+        .set("Idempotency-Key", "stale-pay-key")
         .send({ version: submittedRun.version });
       expect(stalePay.status).toBe(409);
       expect(stalePay.body.error.code).toBe("STALE_VERSION");
@@ -512,6 +520,7 @@ describe("PayRun API integration (PostgreSQL)", () => {
 
       const sameUserPay = await ops
         .post(`/api/runs/${run.id}/pay`)
+        .set("Idempotency-Key", "sod-ops-attempt")
         .send({ version: approveRes.body.run.version });
       expect(sameUserPay.status).toBe(403);
       expect(sameUserPay.body.error.code).toBe("APPROVER_CANNOT_PAY");
@@ -527,6 +536,7 @@ describe("PayRun API integration (PostgreSQL)", () => {
       // Another user (admin) can pay it
       const adminPay = await admin
         .post(`/api/runs/${run.id}/pay`)
+        .set("Idempotency-Key", "sod-admin-pay")
         .send({ version: approveRes.body.run.version });
       expect(adminPay.status).toBe(200);
       expect(adminPay.body.run.status).toBe("paid");
@@ -817,7 +827,10 @@ describe("PayRun API integration (PostgreSQL)", () => {
       version = appRes.body.run.version;
 
       // 11. run_paid
-      const payRes = await ops.post(`/api/runs/${runId}/pay`).send({ version });
+      const payRes = await ops
+        .post(`/api/runs/${runId}/pay`)
+        .set("Idempotency-Key", "audit-complete-pay")
+        .send({ version });
       expect(payRes.status).toBe(200);
 
       const auditRes = await ops.get(`/api/runs/${runId}/audit`);
@@ -867,6 +880,153 @@ describe("PayRun API integration (PostgreSQL)", () => {
       const csvEntry = entries.find((e) => e.action === "csv_imported")!;
       expect(csvEntry.beforeState?.lineCount).toBe(4);
       expect(csvEntry.afterState?.lineCount).toBe(1);
+    });
+  });
+
+  describe("idempotent pay (POST /api/runs/:id/pay)", () => {
+    async function getApprovedAcmeRun() {
+      const acmeApprover = await loginAs("approver.acme@payrun.demo");
+      const run = await getAcmeRun();
+      const approveRes = await acmeApprover
+        .post(`/api/runs/${run.id}/approve`)
+        .send({ version: run.version });
+      expect(approveRes.status).toBe(200);
+      return approveRes.body.run as { id: string; version: number };
+    }
+
+    it("requires a non-empty Idempotency-Key header (400 IDEMPOTENCY_KEY_REQUIRED)", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const approved = await getApprovedAcmeRun();
+
+      const missingKey = await ops
+        .post(`/api/runs/${approved.id}/pay`)
+        .send({ version: approved.version });
+      expect(missingKey.status).toBe(400);
+      expect(missingKey.body.error.code).toBe("IDEMPOTENCY_KEY_REQUIRED");
+
+      const blankKey = await ops
+        .post(`/api/runs/${approved.id}/pay`)
+        .set("Idempotency-Key", "   ")
+        .send({ version: approved.version });
+      expect(blankKey.status).toBe(400);
+      expect(blankKey.body.error.code).toBe("IDEMPOTENCY_KEY_REQUIRED");
+    });
+
+    it("replays the stored response on duplicate submit with same key and body, without paying twice", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const approved = await getApprovedAcmeRun();
+      const key = "pay-acme-dec-001";
+
+      const first = await ops
+        .post(`/api/runs/${approved.id}/pay`)
+        .set("Idempotency-Key", key)
+        .send({ version: approved.version });
+      expect(first.status).toBe(200);
+      expect(first.headers["idempotency-replayed"]).toBeUndefined();
+      expect(first.body.run.status).toBe("paid");
+      expect(first.body.run.version).toBe(approved.version + 1);
+
+      const second = await ops
+        .post(`/api/runs/${approved.id}/pay`)
+        .set("Idempotency-Key", key)
+        .send({ version: approved.version });
+      expect(second.status).toBe(200);
+      expect(second.headers["idempotency-replayed"]).toBe("true");
+      expect(second.body).toEqual(first.body);
+
+      const auditRes = await ops.get(`/api/runs/${approved.id}/audit`);
+      const paidEntries = auditRes.body.entries.filter(
+        (e: { action: string }) => e.action === "run_paid",
+      );
+      expect(paidEntries).toHaveLength(1);
+    });
+
+    it("returns 422 IDEMPOTENCY_KEY_CONFLICT when reusing a key with a different request body", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const approved = await getApprovedAcmeRun();
+      const key = "pay-acme-dec-conflict";
+
+      const first = await ops
+        .post(`/api/runs/${approved.id}/pay`)
+        .set("Idempotency-Key", key)
+        .send({ version: approved.version, comment: "Batch A" });
+      expect(first.status).toBe(200);
+
+      const diffVersion = await ops
+        .post(`/api/runs/${approved.id}/pay`)
+        .set("Idempotency-Key", key)
+        .send({ version: approved.version + 1, comment: "Batch A" });
+      expect(diffVersion.status).toBe(422);
+      expect(diffVersion.body.error.code).toBe("IDEMPOTENCY_KEY_CONFLICT");
+
+      const diffComment = await ops
+        .post(`/api/runs/${approved.id}/pay`)
+        .set("Idempotency-Key", key)
+        .send({ version: approved.version, comment: "Batch B" });
+      expect(diffComment.status).toBe(422);
+      expect(diffComment.body.error.code).toBe("IDEMPOTENCY_KEY_CONFLICT");
+    });
+
+    it("handles concurrent double-click with the same key safely (both 200, single paid audit entry)", async () => {
+      const opsA = await loginAs("ops@payrun.demo");
+      const opsB = await loginAs("ops@payrun.demo");
+      const approved = await getApprovedAcmeRun();
+      const key = "pay-acme-concurrent-click";
+
+      const [resA, resB] = await Promise.all([
+        opsA
+          .post(`/api/runs/${approved.id}/pay`)
+          .set("Idempotency-Key", key)
+          .send({ version: approved.version }),
+        opsB
+          .post(`/api/runs/${approved.id}/pay`)
+          .set("Idempotency-Key", key)
+          .send({ version: approved.version }),
+      ]);
+
+      expect(resA.status).toBe(200);
+      expect(resB.status).toBe(200);
+      expect(resA.body).toEqual(resB.body);
+      expect(resA.body.run.status).toBe("paid");
+      expect(resA.body.run.version).toBe(approved.version + 1);
+
+      const auditRes = await opsA.get(`/api/runs/${approved.id}/audit`);
+      const paidEntries = auditRes.body.entries.filter(
+        (e: { action: string }) => e.action === "run_paid",
+      );
+      expect(paidEntries).toHaveLength(1);
+    });
+
+    it("scopes idempotency keys per payroll_run_id (composite key)", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const globexApprover = await loginAs("approver.globex@payrun.demo");
+      const sharedKey = "monthly-wire-batch";
+
+      const approvedAcme = await getApprovedAcmeRun();
+
+      // Prepare an approved Globex run
+      const draftRuns = await ops.get("/api/runs?status=draft");
+      const globexDraft = draftRuns.body.runs[0];
+      const submitGlobex = await ops
+        .post(`/api/runs/${globexDraft.id}/submit`)
+        .send({ version: globexDraft.version });
+      const approveGlobex = await globexApprover
+        .post(`/api/runs/${globexDraft.id}/approve`)
+        .send({ version: submitGlobex.body.run.version });
+      expect(approveGlobex.status).toBe(200);
+
+      const payAcme = await ops
+        .post(`/api/runs/${approvedAcme.id}/pay`)
+        .set("Idempotency-Key", sharedKey)
+        .send({ version: approvedAcme.version });
+      const payGlobex = await ops
+        .post(`/api/runs/${globexDraft.id}/pay`)
+        .set("Idempotency-Key", sharedKey)
+        .send({ version: approveGlobex.body.run.version });
+
+      expect(payAcme.status).toBe(200);
+      expect(payGlobex.status).toBe(200);
+      expect(payAcme.body.run.id).not.toBe(payGlobex.body.run.id);
     });
   });
 });

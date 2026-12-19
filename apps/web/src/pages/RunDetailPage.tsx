@@ -12,7 +12,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { AuditTimeline } from "../components/AuditTimeline";
 import { Skeleton, TableSkeleton } from "../components/Skeleton";
@@ -58,6 +58,17 @@ export function RunDetailPage({ user }: { user: User }) {
   const [showCsvPaste, setShowCsvPaste] = useState(false);
   const [csvErrors, setCsvErrors] = useState<CsvRowError[]>([]);
   const [csvErrorSummary, setCsvErrorSummary] = useState<string | null>(null);
+  const payAttemptRef = useRef<{ token: string; key: string } | null>(null);
+
+  function getPayIdempotencyKey(runId: string, version: number): string {
+    const token = `${runId}:${version}`;
+    if (payAttemptRef.current?.token === token) {
+      return payAttemptRef.current.key;
+    }
+    const key = crypto.randomUUID();
+    payAttemptRef.current = { token, key };
+    return key;
+  }
 
   const runQuery = useQuery({
     queryKey: ["run", id],
@@ -119,10 +130,17 @@ export function RunDetailPage({ user }: { user: User }) {
         case "reopen":
           return api.reopenRun(id, params.version);
         case "pay":
-          return api.payRun(id, params.version);
+          return api.payRun(
+            id,
+            params.version,
+            getPayIdempotencyKey(id, params.version),
+          );
       }
     },
     onSuccess: async (_res, vars) => {
+      if (vars.action === "pay") {
+        payAttemptRef.current = null;
+      }
       setDecisionMode(null);
       setDecisionComment("");
       setDecisionError(null);

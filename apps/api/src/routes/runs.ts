@@ -6,6 +6,7 @@ import {
   auditLogs,
   clients,
   employees,
+  idempotencyKeys,
   payrollLines,
   payrollRuns,
   users,
@@ -17,6 +18,7 @@ import {
   summarizeTotalsByCurrency,
 } from "../domain/countryRules";
 import { parseAndValidatePayrollCsv } from "../domain/csvImport";
+import { hashIdempotentPayload } from "../domain/idempotency";
 import {
   canEditLines,
   evaluateTransition,
@@ -957,7 +959,174 @@ export function createRunsRouter(db: Database): Router {
   router.post("/:id/approve", transitionHandler("approve"));
   router.post("/:id/reject", transitionHandler("reject"));
   router.post("/:id/reopen", transitionHandler("reopen"));
-  router.post("/:id/pay", transitionHandler("pay"));
+
+  router.post(
+    "/:id/pay",
+    asyncHandler(async (req, res) => {
+      const user = req.user!;
+      const runId = parseUuid(req.params.id ?? "", "run");
+      const body = transitionBodySchema.parse(req.body);
+      const trimmedComment = body.comment?.trim() || null;
+
+      if (!TRANSITION_RULES.pay.allowedRoles.includes(user.role)) {
+        await loadScopedRun(db, runId, user);
+        throw new AppError(
+          403,
+          "FORBIDDEN_ROLE",
+          `Role "${user.role}" is not allowed to perform "pay".`,
+        );
+      }
+
+      const rawKey = req.header("Idempotency-Key")?.trim();
+      if (!rawKey || rawKey.length > 255) {
+        throw new AppError(
+          400,
+          "IDEMPOTENCY_KEY_REQUIRED",
+          "Idempotency-Key header is required (1–255 characters) when marking a payroll run as paid.",
+        );
+      }
+
+      const requestHash = hashIdempotentPayload({
+        version: body.version,
+        comment: trimmedComment,
+      });
+
+      const outcome = await db.transaction(async (tx) => {
+        const [run] = await tx
+          .select()
+          .from(payrollRuns)
+          .where(eq(payrollRuns.id, runId))
+          .for("update");
+
+        if (!run) {
+          throw new AppError(404, "NOT_FOUND", "Payroll run not found");
+        }
+
+        const [existingKey] = await tx
+          .select()
+          .from(idempotencyKeys)
+          .where(
+            and(
+              eq(idempotencyKeys.payrollRunId, run.id),
+              eq(idempotencyKeys.key, rawKey),
+            ),
+          );
+
+        if (existingKey) {
+          if (existingKey.requestHash !== requestHash) {
+            throw new AppError(
+              422,
+              "IDEMPOTENCY_KEY_CONFLICT",
+              "Idempotency-Key was already used with a different request body.",
+            );
+          }
+
+          return {
+            status: existingKey.responseStatus,
+            body: existingKey.responseBody,
+            replayed: true,
+          };
+        }
+
+        if (run.version !== body.version) {
+          throw new AppError(
+            409,
+            "STALE_VERSION",
+            "Payroll run was modified concurrently. Refresh and retry.",
+          );
+        }
+
+        const evaluation = evaluateTransition({
+          action: "pay",
+          actor: user,
+          run: {
+            status: run.status,
+            clientId: run.clientId,
+            approvedBy: run.approvedBy,
+          },
+          comment: trimmedComment,
+        });
+
+        if (!evaluation.ok) {
+          throw new AppError(
+            evaluation.statusCode,
+            evaluation.code,
+            evaluation.message,
+          );
+        }
+
+        const now = new Date();
+        const [updated] = await tx
+          .update(payrollRuns)
+          .set({
+            status: evaluation.nextStatus,
+            version: sql`${payrollRuns.version} + 1`,
+            paidBy: user.id,
+            paidAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(payrollRuns.id, run.id),
+              eq(payrollRuns.version, body.version),
+            ),
+          )
+          .returning();
+
+        if (!updated) {
+          throw new AppError(
+            409,
+            "STALE_VERSION",
+            "Payroll run was modified concurrently. Refresh and retry.",
+          );
+        }
+
+        await tx.insert(auditLogs).values({
+          payrollRunId: run.id,
+          actorId: user.id,
+          action: "run_paid",
+          beforeState: {
+            status: run.status,
+            version: run.version,
+            decisionComment: run.decisionComment,
+            approvedBy: run.approvedBy,
+            paidBy: run.paidBy,
+          },
+          afterState: {
+            status: updated.status,
+            version: updated.version,
+            decisionComment: updated.decisionComment,
+            approvedBy: updated.approvedBy,
+            paidBy: updated.paidBy,
+          },
+          comment: trimmedComment,
+        });
+
+        const responseBody = JSON.parse(
+          JSON.stringify({ run: updated }),
+        ) as Record<string, unknown>;
+
+        await tx.insert(idempotencyKeys).values({
+          payrollRunId: run.id,
+          key: rawKey,
+          requestHash,
+          responseStatus: 200,
+          responseBody,
+        });
+
+        return {
+          status: 200,
+          body: responseBody,
+          replayed: false,
+        };
+      });
+
+      if (outcome.replayed) {
+        res.setHeader("Idempotency-Replayed", "true");
+      }
+      res.status(outcome.status).json(outcome.body);
+    }),
+  );
 
   return router;
 }

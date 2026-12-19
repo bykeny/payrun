@@ -50,5 +50,12 @@ This log tracks how AI suggestions were evaluated, modified, or overridden while
   - Expanded seeded audit histories so the demo `paid` run shows its full 4-step lifecycle and the `submitted` run shows creation + submission.
   - Extracted `AuditTimeline.tsx` with `16px` action icons, event count, Newest/Oldest toggle, currency-formatted monetary diffs, employee subject tags, and collapsible raw JSON state inspection.
 
+## Milestone 7: Idempotent "Mark as Paid"
+- **Accepted**:
+  - Canonicalized JSON SHA-256 request hashing (`apps/api/src/domain/idempotency.ts`) paired with composite `(payroll_run_id, key)` rows in `idempotency_keys`.
+  - Row-level lock (`SELECT ... FOR UPDATE`) inside `POST /api/runs/:id/pay` serializes concurrent double-clicks so the second request replays the stored JSON response (`Idempotency-Replayed: true`) instead of racing on `version` or writing a duplicate `run_paid` audit row.
+  - Reusing an existing `Idempotency-Key` with a different body returns `422 IDEMPOTENCY_KEY_CONFLICT`; missing/blank key returns `400 IDEMPOTENCY_KEY_REQUIRED`.
+  - Web UI generates a stable `crypto.randomUUID()` idempotency key per `(run.id, run.version)` attempt so retries safely reuse the same key.
+
 ## Personal Notes
 - *(Add your own interview talking points and observations here.)*
