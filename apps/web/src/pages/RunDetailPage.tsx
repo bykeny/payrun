@@ -20,6 +20,7 @@ import { useToast } from "../components/Toast";
 import {
   api,
   ApiError,
+  type CsvRowError,
   type PayrollLine,
   type User,
 } from "../lib/api";
@@ -55,6 +56,10 @@ export function RunDetailPage({ user }: { user: User }) {
   const [addGross, setAddGross] = useState("");
   const [addNotes, setAddNotes] = useState("");
   const [selectedCsvName, setSelectedCsvName] = useState<string | null>(null);
+  const [csvText, setCsvText] = useState("");
+  const [showCsvPaste, setShowCsvPaste] = useState(false);
+  const [csvErrors, setCsvErrors] = useState<CsvRowError[]>([]);
+  const [csvErrorSummary, setCsvErrorSummary] = useState<string | null>(null);
 
   const runQuery = useQuery({
     queryKey: ["run", id],
@@ -186,6 +191,34 @@ export function RunDetailPage({ user }: { user: User }) {
       pushToast("Employee added to payroll run");
     },
     onError: (err) => handleMutationError(err, "Failed to add employee line"),
+  });
+
+  const importCsvMutation = useMutation({
+    mutationFn: (params: { csv: string; version: number }) =>
+      api.importCsv(id, params),
+    onSuccess: async (res) => {
+      setCsvText("");
+      setSelectedCsvName(null);
+      setShowCsvPaste(false);
+      setCsvErrors([]);
+      setCsvErrorSummary(null);
+      await refreshRun();
+      pushToast(
+        `Imported ${res.importedLineCount} line${res.importedLineCount === 1 ? "" : "s"} (replaced ${res.previousLineCount})`,
+      );
+    },
+    onError: (err) => {
+      if (
+        err instanceof ApiError &&
+        err.code === "CSV_VALIDATION_ERROR" &&
+        Array.isArray(err.details)
+      ) {
+        setCsvErrorSummary(err.message);
+        setCsvErrors(err.details as CsvRowError[]);
+        return;
+      }
+      handleMutationError(err, "CSV import failed");
+    },
   });
 
   function startEdit(line: PayrollLine) {
@@ -839,29 +872,146 @@ export function RunDetailPage({ user }: { user: User }) {
                   <Upload size={16} strokeWidth={1.75} />
                   <span>
                     {selectedCsvName
-                      ? `Selected: ${selectedCsvName}`
-                      : "Choose a CSV file to preview."}
+                      ? `Loaded: ${selectedCsvName}`
+                      : csvText.trim().length > 0
+                        ? "CSV text ready to import."
+                        : "Upload a CSV file or paste CSV rows."}
                   </span>
                 </div>
 
-                <label className="inline-flex h-8 cursor-pointer items-center rounded-[4px] border border-border bg-surface px-3 text-xs font-medium text-ink hover:border-border-strong">
-                  <span>Select file</span>
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    className="sr-only"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      setSelectedCsvName(file ? file.name : null);
-                    }}
-                  />
-                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCsvPaste((prev) => !prev)}
+                    className="inline-flex h-8 items-center rounded-[4px] border border-border bg-surface px-3 text-xs font-medium text-ink-muted hover:border-border-strong hover:text-ink"
+                  >
+                    {showCsvPaste ? "Hide paste box" : "Paste CSV text"}
+                  </button>
+                  <label className="inline-flex h-8 cursor-pointer items-center rounded-[4px] border border-border bg-surface px-3 text-xs font-medium text-ink hover:border-border-strong">
+                    <span>Select CSV file</span>
+                    <input
+                      type="file"
+                      accept=".csv,text/csv"
+                      className="sr-only"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const content = await file.text();
+                        setSelectedCsvName(file.name);
+                        setCsvText(content);
+                        setCsvErrors([]);
+                        setCsvErrorSummary(null);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
 
-              <p className="mt-2 text-xs text-ink-subtle">
-                Server-side transactional CSV upload and row-level validation
-                will be wired in Milestone 5.
-              </p>
+              {showCsvPaste && (
+                <div className="mt-3">
+                  <label
+                    htmlFor="csv-paste-input"
+                    className="mb-1 block text-xs font-medium text-ink-muted"
+                  >
+                    CSV content
+                  </label>
+                  <textarea
+                    id="csv-paste-input"
+                    rows={5}
+                    value={csvText}
+                    onChange={(e) => {
+                      setSelectedCsvName(null);
+                      setCsvText(e.target.value);
+                      if (csvErrors.length > 0) {
+                        setCsvErrors([]);
+                        setCsvErrorSummary(null);
+                      }
+                    }}
+                    placeholder={"employee_email,gross_amount,notes\nhuimin.chua@globexasia.demo,7500.00,Monthly salary"}
+                    className="num w-full rounded-[4px] border border-border bg-surface p-2 text-xs text-ink"
+                  />
+                </div>
+              )}
+
+              {csvText.trim().length > 0 && (
+                <div className="mt-3 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCsvText("");
+                      setSelectedCsvName(null);
+                      setCsvErrors([]);
+                      setCsvErrorSummary(null);
+                    }}
+                    className="h-8 rounded-[4px] border border-border bg-surface px-3 text-xs font-medium text-ink-muted hover:border-border-strong hover:text-ink"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    disabled={importCsvMutation.isPending}
+                    onClick={() => {
+                      setCsvErrors([]);
+                      setCsvErrorSummary(null);
+                      importCsvMutation.mutate({
+                        csv: csvText,
+                        version: run.version,
+                      });
+                    }}
+                    className="h-8 rounded-[4px] bg-accent px-3 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-60"
+                  >
+                    {importCsvMutation.isPending
+                      ? "Importing…"
+                      : "Import and replace lines"}
+                  </button>
+                </div>
+              )}
+
+              {csvErrors.length > 0 && (
+                <div
+                  role="alert"
+                  className="mt-3 rounded-[4px] border border-danger-border bg-danger-bg"
+                >
+                  <div className="flex items-center gap-2 border-b border-danger-border px-3 py-2 text-xs font-medium text-danger">
+                    <AlertCircle size={16} strokeWidth={1.75} />
+                    <span>
+                      {csvErrorSummary ??
+                        "CSV contains validation errors; no lines were changed."}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead className="border-b border-danger-border text-danger">
+                        <tr>
+                          <th className="w-16 px-3 py-1.5 text-right font-medium">
+                            Row
+                          </th>
+                          <th className="w-36 px-3 py-1.5 font-medium">
+                            Field
+                          </th>
+                          <th className="px-3 py-1.5 font-medium">Message</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-danger-border/60 bg-surface text-ink">
+                        {csvErrors.map((err, idx) => (
+                          <tr key={`${err.row}-${err.field}-${idx}`}>
+                            <td className="num px-3 py-1.5 text-right text-danger">
+                              {err.row}
+                            </td>
+                            <td className="num px-3 py-1.5 text-ink-muted">
+                              {err.field}
+                            </td>
+                            <td className="px-3 py-1.5 text-ink">
+                              {err.message}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </section>
           )}
         </div>

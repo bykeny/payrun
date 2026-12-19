@@ -38,5 +38,11 @@ This log tracks how AI suggestions were evaluated, modified, or overridden while
   - Run Detail includes the Draft CSV import panel with a working CSV template download and file selector preview, while actual server-side transactional CSV upload and row-level error display are intentionally wired in Milestone 5 (no fake client-side import).
   - Top bar includes an interactive Demo Role Switcher dropdown alongside the "Demo login" badge for fast reviewer testing across Admin, Ops, and Client Approver accounts.
 
+## Milestone 5: All-or-Nothing Transactional CSV Import
+- **Accepted**:
+  - Dependency-free RFC-4180 CSV parser (`apps/api/src/domain/csvImport.ts`) handling UTF-8 BOM, CRLF/LF, quoted commas and escaped quotes, blank line skipping, and original 1-based spreadsheet row numbers.
+  - All-or-nothing `POST /api/runs/:id/import-csv` endpoint inside a single DB transaction: validates every row first (returning `400 CSV_VALIDATION_ERROR` with `{ row, field, message }[]` and writing nothing on any error), checks `draft` status and optimistic `version`, replaces all lines, and records one `csv_imported` audit entry with before/after line counts.
+  - Row-level validation error table rendered directly in the Run Detail CSV import panel alongside file upload, optional paste box, and template download.
+
 ## Personal Notes
 - *(Add your own interview talking points and observations here.)*

@@ -112,6 +112,20 @@ export interface AuditEntry {
   createdAt: string;
 }
 
+export interface CsvRowError {
+  row: number;
+  field: string;
+  message: string;
+}
+
+export interface CsvImportResponse {
+  run: PayrollRun;
+  lines: PayrollLine[];
+  totalsByCurrency: CurrencyTotal[];
+  previousLineCount: number;
+  importedLineCount: number;
+}
+
 export interface DashboardDeadline {
   id: string;
   clientId: string;
@@ -311,6 +325,11 @@ export const api = {
         body: JSON.stringify({ version }),
       },
     ),
+  importCsv: (runId: string, data: { csv: string; version: number }) =>
+    apiFetch<CsvImportResponse>(`/api/runs/${runId}/import-csv`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 
   submitRun: (id: string, version: number) =>
     apiFetch<{ run: PayrollRun }>(`/api/runs/${id}/submit`, {

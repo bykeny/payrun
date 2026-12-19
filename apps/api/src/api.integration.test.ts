@@ -589,4 +589,143 @@ describe("PayRun API integration (PostgreSQL)", () => {
       expect(empCrossClient.body.error.code).toBe("NOT_FOUND");
     });
   });
+
+  describe("CSV import (POST /api/runs/:id/import-csv)", () => {
+    it("replaces all draft lines in one transaction and writes one audit entry with before/after line counts", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const draftRuns = await ops.get("/api/runs?status=draft");
+      const draftRun = draftRuns.body.runs[0];
+      expect(draftRun.lineCount).toBe(4);
+
+      const csv = [
+        "employee_email,gross_amount,notes",
+        'huimin.chua@globexasia.demo,8100.50,"Lead bonus, Dec"',
+        "daniel.lim@globexasia.demo,6500,Base adjusted",
+      ].join("\n");
+
+      const importRes = await ops
+        .post(`/api/runs/${draftRun.id}/import-csv`)
+        .send({ csv, version: draftRun.version });
+
+      expect(importRes.status).toBe(200);
+      expect(importRes.body.run.version).toBe(draftRun.version + 1);
+      expect(importRes.body.previousLineCount).toBe(4);
+      expect(importRes.body.importedLineCount).toBe(2);
+      expect(importRes.body.lines).toHaveLength(2);
+      expect(importRes.body.totalsByCurrency).toEqual([
+        {
+          currency: "SGD",
+          grossCents: 1_460_050,
+          employerCostCents: 248_209,
+          totalCents: 1_708_259,
+          lineCount: 2,
+        },
+      ]);
+
+      const auditRes = await ops.get(`/api/runs/${draftRun.id}/audit`);
+      const csvAudits = auditRes.body.entries.filter(
+        (e: { action: string }) => e.action === "csv_imported",
+      );
+      expect(csvAudits).toHaveLength(1);
+      expect(csvAudits[0].beforeState).toEqual({
+        lineCount: 4,
+        runVersion: 1,
+      });
+      expect(csvAudits[0].afterState).toEqual({
+        lineCount: 2,
+        runVersion: 2,
+      });
+    });
+
+    it("rejects a CSV with bad rows atomically with {row, field, message} errors and changes nothing", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const draftRuns = await ops.get("/api/runs?status=draft");
+      const draftRun = draftRuns.body.runs[0];
+
+      const csv = [
+        "employee_email,gross_amount,notes",
+        "huimin.chua@globexasia.demo,7500.00,valid row",
+        "unknown@globexasia.demo,5000.00,missing user",
+        "daniel.lim@globexasia.demo,-10.00,negative gross",
+        "huimin.chua@globexasia.demo,7600.00,duplicate row",
+      ].join("\n");
+
+      const importRes = await ops
+        .post(`/api/runs/${draftRun.id}/import-csv`)
+        .send({ csv, version: draftRun.version });
+
+      expect(importRes.status).toBe(400);
+      expect(importRes.body.error.code).toBe("CSV_VALIDATION_ERROR");
+      expect(importRes.body.error.details).toEqual([
+        {
+          row: 3,
+          field: "employee_email",
+          message: 'Unknown employee "unknown@globexasia.demo" for this client',
+        },
+        {
+          row: 4,
+          field: "gross_amount",
+          message:
+            "gross_amount must be a non-negative number with up to 2 decimal places",
+        },
+        {
+          row: 5,
+          field: "employee_email",
+          message: "Duplicate employee in CSV (first seen on row 2)",
+        },
+      ]);
+
+      // Verify existing 4 lines, version, and audit log are untouched
+      const afterRun = await ops.get(`/api/runs/${draftRun.id}`);
+      expect(afterRun.body.run.version).toBe(draftRun.version);
+      expect(afterRun.body.lines).toHaveLength(4);
+
+      const afterAudit = await ops.get(`/api/runs/${draftRun.id}/audit`);
+      expect(
+        afterAudit.body.entries.some(
+          (e: { action: string }) => e.action === "csv_imported",
+        ),
+      ).toBe(false);
+    });
+
+    it("rejects CSV import on non-draft runs (409 RUN_NOT_EDITABLE)", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const submittedRuns = await ops.get("/api/runs?status=submitted");
+      const paidRuns = await ops.get("/api/runs?status=paid");
+
+      const csv = "employee_email,gross_amount\nliisa.magi@acmenordic.demo,4200";
+
+      for (const run of [submittedRuns.body.runs[0], paidRuns.body.runs[0]]) {
+        const res = await ops
+          .post(`/api/runs/${run.id}/import-csv`)
+          .send({ csv, version: run.version });
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe("RUN_NOT_EDITABLE");
+      }
+    });
+
+    it("rejects CSV import from non-ops roles (403) and stale version (409 STALE_VERSION)", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const admin = await loginAs("admin@payrun.demo");
+      const globexApprover = await loginAs("approver.globex@payrun.demo");
+
+      const draftRuns = await ops.get("/api/runs?status=draft");
+      const draftRun = draftRuns.body.runs[0];
+      const csv = "employee_email,gross_amount\nhuimin.chua@globexasia.demo,7500";
+
+      for (const agent of [admin, globexApprover]) {
+        const res = await agent
+          .post(`/api/runs/${draftRun.id}/import-csv`)
+          .send({ csv, version: draftRun.version });
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe("FORBIDDEN_ROLE");
+      }
+
+      const staleRes = await ops
+        .post(`/api/runs/${draftRun.id}/import-csv`)
+        .send({ csv, version: draftRun.version + 99 });
+      expect(staleRes.status).toBe(409);
+      expect(staleRes.body.error.code).toBe("STALE_VERSION");
+    });
+  });
 });

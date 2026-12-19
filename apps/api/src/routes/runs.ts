@@ -16,6 +16,7 @@ import {
   normalizePeriodMonth,
   summarizeTotalsByCurrency,
 } from "../domain/countryRules";
+import { parseAndValidatePayrollCsv } from "../domain/csvImport";
 import {
   canEditLines,
   evaluateTransition,
@@ -63,6 +64,11 @@ const deleteLineBodySchema = z
 const transitionBodySchema = z.object({
   version: z.number().int().min(1),
   comment: z.string().max(1000).nullable().optional(),
+});
+
+const importCsvSchema = z.object({
+  csv: z.string(),
+  version: z.number().int().min(1).optional(),
 });
 
 const AUDIT_ACTION_BY_TRANSITION: Record<TransitionAction, string> = {
@@ -812,6 +818,118 @@ export function createRunsRouter(db: Database): Router {
       res.json({ run: updatedRun });
     });
   }
+
+  router.post(
+    "/:id/import-csv",
+    requireRole("ops"),
+    asyncHandler(async (req, res) => {
+      const user = req.user!;
+      const runId = parseUuid(req.params.id ?? "", "run");
+      const body = importCsvSchema.parse(req.body);
+
+      const result = await db.transaction(async (tx) => {
+        const run = await loadScopedRun(tx, runId, user);
+
+        if (!canEditLines(run.status, user.role)) {
+          throw new AppError(
+            409,
+            "RUN_NOT_EDITABLE",
+            "CSV import is only allowed while the payroll run is in draft status",
+          );
+        }
+
+        const clientEmployees = await tx
+          .select({
+            id: employees.id,
+            email: employees.email,
+            countryCode: employees.countryCode,
+            currency: employees.currency,
+            active: employees.active,
+          })
+          .from(employees)
+          .where(eq(employees.clientId, run.clientId));
+
+        const parsed = parseAndValidatePayrollCsv(body.csv, clientEmployees);
+        if (!parsed.ok) {
+          throw new AppError(
+            400,
+            "CSV_VALIDATION_ERROR",
+            "CSV contains validation errors; no lines were changed",
+            parsed.errors,
+          );
+        }
+
+        const expectedVersion = body.version ?? run.version;
+        const updatedRun = await bumpRunVersion(tx, run.id, expectedVersion);
+
+        const [beforeCountRow] = await tx
+          .select({ total: count() })
+          .from(payrollLines)
+          .where(eq(payrollLines.payrollRunId, run.id));
+        const beforeLineCount = Number(beforeCountRow?.total ?? 0);
+
+        await tx
+          .delete(payrollLines)
+          .where(eq(payrollLines.payrollRunId, run.id));
+
+        await tx.insert(payrollLines).values(
+          parsed.lines.map((line) => ({
+            payrollRunId: run.id,
+            employeeId: line.employeeId,
+            countryCode: line.countryCode,
+            currency: line.currency,
+            grossCents: line.grossCents,
+            employerCostCents: line.employerCostCents,
+            notes: line.notes,
+          })),
+        );
+
+        await tx.insert(auditLogs).values({
+          payrollRunId: run.id,
+          actorId: user.id,
+          action: "csv_imported",
+          beforeState: {
+            lineCount: beforeLineCount,
+            runVersion: run.version,
+          },
+          afterState: {
+            lineCount: parsed.lines.length,
+            runVersion: updatedRun.version,
+          },
+          comment: null,
+        });
+
+        const hydratedLines = await tx
+          .select({
+            id: payrollLines.id,
+            payrollRunId: payrollLines.payrollRunId,
+            employeeId: payrollLines.employeeId,
+            employeeName: employees.name,
+            employeeEmail: employees.email,
+            countryCode: payrollLines.countryCode,
+            currency: payrollLines.currency,
+            grossCents: payrollLines.grossCents,
+            employerCostCents: payrollLines.employerCostCents,
+            notes: payrollLines.notes,
+            updatedAt: payrollLines.updatedAt,
+          })
+          .from(payrollLines)
+          .innerJoin(employees, eq(payrollLines.employeeId, employees.id))
+          .where(eq(payrollLines.payrollRunId, run.id))
+          .orderBy(asc(employees.name));
+
+        return {
+          run: updatedRun,
+          lines: hydratedLines,
+          totalsByCurrency: summarizeTotalsByCurrency(hydratedLines),
+          previousLineCount: beforeLineCount,
+          importedLineCount: parsed.lines.length,
+        };
+      });
+
+      res.json(result);
+    }),
+  );
 
   router.post("/:id/submit", transitionHandler("submit"));
   router.post("/:id/approve", transitionHandler("approve"));
