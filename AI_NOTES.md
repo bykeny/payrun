@@ -57,5 +57,11 @@ This log tracks how AI suggestions were evaluated, modified, or overridden while
   - Reusing an existing `Idempotency-Key` with a different body returns `422 IDEMPOTENCY_KEY_CONFLICT`; missing/blank key returns `400 IDEMPOTENCY_KEY_REQUIRED`.
   - Web UI generates a stable `crypto.randomUUID()` idempotency key per `(run.id, run.version)` attempt so retries safely reuse the same key.
 
+## Milestone 8: Production Guard, CI, Deploy Guide & Final README
+- **Accepted**:
+  - `parseConfig` refuses to start in `production` when `JWT_SECRET` is missing, blank, or still equals the dev default, covered by unit tests in `config.test.ts` and a direct compiled `dist/index.js` check.
+  - Added single-origin SPA static serving (`trust proxy`, `apps/web/dist` fallback on non-`/api` routes in production) so `httpOnly; SameSite=Lax; Secure` cookies work cleanly on Render without cross-subdomain cookie blocking, plus separate Static Site rewrite instructions as an alternative in `DEPLOY.md`.
+  - GitHub Actions workflow (`.github/workflows/ci.yml`) runs lint, typecheck, build, and all unit + Postgres integration tests against `postgres:16-alpine`.
+
 ## Personal Notes
 - *(Add your own interview talking points and observations here.)*

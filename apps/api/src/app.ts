@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
@@ -11,6 +13,10 @@ import { createRunsRouter } from "./routes/runs";
 
 export function createApp(database: Database = defaultDb) {
   const app = express();
+
+  if (config.NODE_ENV === "production") {
+    app.set("trust proxy", 1);
+  }
 
   app.use(
     cors({
@@ -29,6 +35,21 @@ export function createApp(database: Database = defaultDb) {
   app.use("/api/dashboard", createDashboardRouter(database));
   app.use("/api/runs", createRunsRouter(database));
   app.use("/api", createAdminRouter(database));
+
+  app.use("/api", (_req, res) => {
+    sendError(res, 404, "NOT_FOUND", "Not found");
+  });
+
+  if (config.NODE_ENV === "production") {
+    const webDist = path.resolve(__dirname, "../../web/dist");
+    const indexHtml = path.join(webDist, "index.html");
+    if (fs.existsSync(indexHtml)) {
+      app.use(express.static(webDist));
+      app.get("*", (_req, res) => {
+        res.sendFile(indexHtml);
+      });
+    }
+  }
 
   app.use((_req, res) => {
     sendError(res, 404, "NOT_FOUND", "Not found");
