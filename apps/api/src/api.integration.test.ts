@@ -728,4 +728,145 @@ describe("PayRun API integration (PostgreSQL)", () => {
       expect(staleRes.body.error.code).toBe("STALE_VERSION");
     });
   });
+
+  describe("audit log completeness", () => {
+    it("records an audit entry with actor and before/after state for every single run mutation", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const acmeApprover = await loginAs("approver.acme@payrun.demo");
+
+      const clientsRes = await ops.get("/api/clients");
+      const acme = clientsRes.body.clients.find(
+        (c: { name: string }) => c.name === "Acme Nordic OÜ",
+      );
+
+      // 1. run_created
+      const createRes = await ops
+        .post("/api/runs")
+        .send({ clientId: acme.id, periodMonth: "2027-02" });
+      expect(createRes.status).toBe(201);
+      const runId = createRes.body.run.id as string;
+      let version = createRes.body.run.version as number;
+      const lineToDelete = createRes.body.lines[0];
+
+      // 2. line_deleted
+      const delRes = await ops
+        .delete(`/api/runs/${runId}/lines/${lineToDelete.id}`)
+        .send({ version });
+      expect(delRes.status).toBe(200);
+      version = delRes.body.runVersion;
+
+      // 3. line_added
+      const addRes = await ops.post(`/api/runs/${runId}/lines`).send({
+        employeeId: lineToDelete.employeeId,
+        grossCents: 430_000,
+        notes: "Re-added",
+        version,
+      });
+      expect(addRes.status).toBe(201);
+      version = addRes.body.runVersion;
+      const addedLineId = addRes.body.line.id as string;
+
+      // 4. line_updated
+      const patchRes = await ops
+        .patch(`/api/runs/${runId}/lines/${addedLineId}`)
+        .send({ grossCents: 440_000, notes: "Adjusted", version });
+      expect(patchRes.status).toBe(200);
+      version = patchRes.body.runVersion;
+
+      // 5. csv_imported
+      const csvRes = await ops.post(`/api/runs/${runId}/import-csv`).send({
+        csv: "employee_email,gross_amount,notes\nliisa.magi@acmenordic.demo,4500.00,CSV",
+        version,
+      });
+      expect(csvRes.status).toBe(200);
+      version = csvRes.body.run.version;
+
+      // 6. run_submitted
+      const sub1 = await ops
+        .post(`/api/runs/${runId}/submit`)
+        .send({ version });
+      expect(sub1.status).toBe(200);
+      version = sub1.body.run.version;
+
+      // 7. run_rejected
+      const rej = await acmeApprover
+        .post(`/api/runs/${runId}/reject`)
+        .send({ version, comment: "Need full roster" });
+      expect(rej.status).toBe(200);
+      version = rej.body.run.version;
+
+      // 8. run_reopened
+      const reopen = await ops
+        .post(`/api/runs/${runId}/reopen`)
+        .send({ version });
+      expect(reopen.status).toBe(200);
+      version = reopen.body.run.version;
+
+      // 9. run_submitted
+      const sub2 = await ops
+        .post(`/api/runs/${runId}/submit`)
+        .send({ version });
+      expect(sub2.status).toBe(200);
+      version = sub2.body.run.version;
+
+      // 10. run_approved
+      const appRes = await acmeApprover
+        .post(`/api/runs/${runId}/approve`)
+        .send({ version, comment: "Confirmed" });
+      expect(appRes.status).toBe(200);
+      version = appRes.body.run.version;
+
+      // 11. run_paid
+      const payRes = await ops.post(`/api/runs/${runId}/pay`).send({ version });
+      expect(payRes.status).toBe(200);
+
+      const auditRes = await ops.get(`/api/runs/${runId}/audit`);
+      expect(auditRes.status).toBe(200);
+      const entries = auditRes.body.entries as Array<{
+        action: string;
+        actorEmail: string;
+        actorRole: string;
+        beforeState: Record<string, unknown> | null;
+        afterState: Record<string, unknown> | null;
+        createdAt: string;
+      }>;
+
+      expect(entries.map((e) => e.action)).toEqual([
+        "run_created",
+        "line_deleted",
+        "line_added",
+        "line_updated",
+        "csv_imported",
+        "run_submitted",
+        "run_rejected",
+        "run_reopened",
+        "run_submitted",
+        "run_approved",
+        "run_paid",
+      ]);
+
+      for (const entry of entries) {
+        expect(entry.actorEmail).toBeTruthy();
+        expect(entry.actorRole).toBeTruthy();
+        expect(entry.createdAt).toBeTruthy();
+      }
+
+      const lineDeleted = entries.find((e) => e.action === "line_deleted")!;
+      expect(lineDeleted.beforeState?.employeeName).toBeTruthy();
+      expect(lineDeleted.beforeState?.currency).toBeTruthy();
+
+      const lineAdded = entries.find((e) => e.action === "line_added")!;
+      expect(lineAdded.afterState?.employeeName).toBeTruthy();
+      expect(lineAdded.afterState?.currency).toBeTruthy();
+
+      const lineUpdated = entries.find((e) => e.action === "line_updated")!;
+      expect(lineUpdated.beforeState?.employeeName).toBeTruthy();
+      expect(lineUpdated.beforeState?.currency).toBeTruthy();
+      expect(lineUpdated.afterState?.grossCents).toBe(440_000);
+
+      const csvEntry = entries.find((e) => e.action === "csv_imported")!;
+      expect(csvEntry.beforeState?.lineCount).toBe(4);
+      expect(csvEntry.afterState?.lineCount).toBe(1);
+    });
+  });
 });

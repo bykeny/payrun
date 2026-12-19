@@ -126,15 +126,25 @@ export function formatAuditAction(action: string): string {
   }
 }
 
-function formatAuditValue(key: string, value: unknown): string {
+function formatAuditValue(
+  key: string,
+  value: unknown,
+  currency?: string,
+): string {
   if (value === null || value === undefined) {
     return "—";
   }
   if (typeof value === "number" && key.endsWith("Cents")) {
-    return (value / 100).toFixed(2);
+    return currency ? formatMoney(value, currency) : (value / 100).toFixed(2);
+  }
+  if (key === "status" && typeof value === "string") {
+    return formatStatusLabel(value as PayrollRunStatus);
+  }
+  if (key === "version" && typeof value === "number") {
+    return `v${value}`;
   }
   if (typeof value === "string") {
-    return value.length > 24 ? `${value.slice(0, 8)}…` : value;
+    return value.length > 28 ? `${value.slice(0, 26)}…` : value;
   }
   if (typeof value === "boolean" || typeof value === "number") {
     return String(value);
@@ -142,7 +152,25 @@ function formatAuditValue(key: string, value: unknown): string {
   return JSON.stringify(value);
 }
 
-const IGNORED_DIFF_KEYS = new Set(["lineId", "employeeId", "runVersion"]);
+const IGNORED_DIFF_KEYS = new Set([
+  "lineId",
+  "employeeId",
+  "employeeName",
+  "currency",
+  "runVersion",
+  "approvedBy",
+  "paidBy",
+]);
+
+export function getAuditSubject(
+  before: Record<string, unknown> | null,
+  after: Record<string, unknown> | null,
+): string | null {
+  const candidate = after?.employeeName ?? before?.employeeName;
+  return typeof candidate === "string" && candidate.trim().length > 0
+    ? candidate
+    : null;
+}
 
 export function computeAuditDiff(
   before: Record<string, unknown> | null,
@@ -151,6 +179,9 @@ export function computeAuditDiff(
   if (!before && !after) {
     return [];
   }
+
+  const rawCurrency = after?.currency ?? before?.currency;
+  const currency = typeof rawCurrency === "string" ? rawCurrency : undefined;
 
   const keys = new Set([
     ...Object.keys(before ?? {}),
@@ -180,8 +211,8 @@ export function computeAuditDiff(
       .toLowerCase();
     diffs.push({
       field: label,
-      before: formatAuditValue(key, prev),
-      after: formatAuditValue(key, next),
+      before: formatAuditValue(key, prev, currency),
+      after: formatAuditValue(key, next, currency),
     });
   }
 

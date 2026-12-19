@@ -565,8 +565,18 @@ export function createRunsRouter(db: Database): Router {
         const updatedRun = await bumpRunVersion(tx, run.id, expectedVersion);
 
         const [existingLine] = await tx
-          .select()
+          .select({
+            id: payrollLines.id,
+            employeeId: payrollLines.employeeId,
+            employeeName: employees.name,
+            countryCode: payrollLines.countryCode,
+            currency: payrollLines.currency,
+            grossCents: payrollLines.grossCents,
+            employerCostCents: payrollLines.employerCostCents,
+            notes: payrollLines.notes,
+          })
           .from(payrollLines)
+          .innerJoin(employees, eq(payrollLines.employeeId, employees.id))
           .where(
             and(
               eq(payrollLines.id, lineId),
@@ -608,6 +618,8 @@ export function createRunsRouter(db: Database): Router {
           beforeState: {
             lineId: existingLine.id,
             employeeId: existingLine.employeeId,
+            employeeName: existingLine.employeeName,
+            currency: existingLine.currency,
             grossCents: existingLine.grossCents,
             employerCostCents: existingLine.employerCostCents,
             notes: existingLine.notes,
@@ -616,6 +628,8 @@ export function createRunsRouter(db: Database): Router {
           afterState: {
             lineId: updatedLine.id,
             employeeId: updatedLine.employeeId,
+            employeeName: existingLine.employeeName,
+            currency: updatedLine.currency,
             grossCents: updatedLine.grossCents,
             employerCostCents: updatedLine.employerCostCents,
             notes: updatedLine.notes,
@@ -668,6 +682,11 @@ export function createRunsRouter(db: Database): Router {
           throw new AppError(404, "NOT_FOUND", "Payroll line not found");
         }
 
+        const [employee] = await tx
+          .select({ name: employees.name })
+          .from(employees)
+          .where(eq(employees.id, deletedLine.employeeId));
+
         await tx.insert(auditLogs).values({
           payrollRunId: run.id,
           actorId: user.id,
@@ -675,12 +694,15 @@ export function createRunsRouter(db: Database): Router {
           beforeState: {
             lineId: deletedLine.id,
             employeeId: deletedLine.employeeId,
+            employeeName: employee?.name ?? null,
+            currency: deletedLine.currency,
             grossCents: deletedLine.grossCents,
             employerCostCents: deletedLine.employerCostCents,
             notes: deletedLine.notes,
             runVersion: run.version,
           },
           afterState: {
+            employeeName: employee?.name ?? null,
             runVersion: updatedRun.version,
           },
           comment: null,

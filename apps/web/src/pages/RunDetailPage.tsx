@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
+import { AuditTimeline } from "../components/AuditTimeline";
 import { Skeleton, TableSkeleton } from "../components/Skeleton";
 import { StatusBadge } from "../components/StatusBadge";
 import { useToast } from "../components/Toast";
@@ -26,12 +27,9 @@ import {
 } from "../lib/api";
 import {
   centsToMajorString,
-  computeAuditDiff,
   formatAuditAction,
-  formatDateTime,
   formatMoney,
   formatPeriod,
-  formatRoleLabel,
   parseMajorToCents,
 } from "../lib/format";
 
@@ -1016,89 +1014,12 @@ export function RunDetailPage({ user }: { user: User }) {
           )}
         </div>
 
-        <aside aria-labelledby="audit-heading" className="min-w-0">
-          <div className="rounded-[6px] border border-border bg-surface">
-            <div className="border-b border-border px-4 py-3">
-              <h2 id="audit-heading" className="text-base font-semibold text-ink">
-                Audit timeline
-              </h2>
-              <p className="text-xs text-ink-subtle">
-                Append-only history of changes to this run
-              </p>
-            </div>
-
-            {auditQuery.isLoading ? (
-              <div className="space-y-3 p-4">
-                <Skeleton className="h-12 w-full" />
-                <Skeleton className="h-12 w-full" />
-              </div>
-            ) : auditQuery.isError ? (
-              <p className="p-4 text-xs text-danger">
-                Could not load audit log.
-              </p>
-            ) : (auditQuery.data?.entries.length ?? 0) === 0 ? (
-              <p className="p-4 text-xs text-ink-subtle">
-                No audit entries recorded.
-              </p>
-            ) : (
-              <ol className="divide-y divide-border">
-                {auditQuery.data?.entries.map((entry) => {
-                  const diffs = computeAuditDiff(
-                    entry.beforeState,
-                    entry.afterState,
-                  );
-                  return (
-                    <li key={entry.id} className="px-4 py-3 text-xs">
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="font-medium text-ink">
-                          {formatAuditAction(entry.action)}
-                        </span>
-                        <span className="num shrink-0 text-ink-subtle">
-                          {formatDateTime(entry.createdAt)}
-                        </span>
-                      </div>
-
-                      <div className="mt-0.5 text-ink-muted">
-                        {entry.actorName}{" "}
-                        <span className="text-ink-subtle">
-                          ({formatRoleLabel(entry.actorRole)})
-                        </span>
-                      </div>
-
-                      {entry.comment && (
-                        <p className="mt-1.5 rounded-[4px] border border-border bg-surface-subtle px-2 py-1 text-ink">
-                          {entry.comment}
-                        </p>
-                      )}
-
-                      {diffs.length > 0 && (
-                        <ul className="mt-1.5 space-y-0.5">
-                          {diffs.map((diff) => (
-                            <li
-                              key={diff.field}
-                              className="flex items-baseline justify-between gap-2 text-ink-muted"
-                            >
-                              <span className="truncate">{diff.field}</span>
-                              <span className="num shrink-0 text-right">
-                                <span className="text-ink-subtle">
-                                  {diff.before}
-                                </span>
-                                <span className="mx-1 text-border-strong">
-                                  →
-                                </span>
-                                <span className="text-ink">{diff.after}</span>
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-            )}
-          </div>
-        </aside>
+        <AuditTimeline
+          entries={auditQuery.data?.entries ?? []}
+          isLoading={auditQuery.isLoading}
+          isError={auditQuery.isError}
+          onRetry={() => void auditQuery.refetch()}
+        />
       </div>
 
       {decisionMode && (

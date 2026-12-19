@@ -265,18 +265,83 @@ export async function seedDatabase(db: Database): Promise<SeedSummary> {
       );
     }
 
-    await db.insert(auditLogs).values({
-      payrollRunId: run.id,
-      actorId: opsUser.id,
-      action: "run_created",
-      beforeState: null,
-      afterState: {
-        status: "draft",
-        lineCount: clientEmployees.length,
-        payDate,
+    const baseCreatedAt =
+      sample.status === "paid"
+        ? new Date("2026-11-18T08:30:00Z")
+        : sample.status === "submitted"
+          ? new Date("2026-12-14T09:00:00Z")
+          : new Date("2026-12-16T10:15:00Z");
+
+    const auditEntries: Array<typeof auditLogs.$inferInsert> = [
+      {
+        payrollRunId: run.id,
+        actorId: opsUser.id,
+        action: "run_created",
+        beforeState: null,
+        afterState: {
+          status: "draft",
+          version: 1,
+          periodMonth: sample.periodMonth,
+          lineCount: clientEmployees.length,
+          payDate,
+        },
+        comment: "Seeded demo payroll run",
+        createdAt: baseCreatedAt,
       },
-      comment: "Seeded demo payroll run",
-    });
+    ];
+
+    if (sample.status === "submitted") {
+      auditEntries.push({
+        payrollRunId: run.id,
+        actorId: opsUser.id,
+        action: "run_submitted",
+        beforeState: { status: "draft", version: 1 },
+        afterState: { status: "submitted", version: 2 },
+        comment: null,
+        createdAt: new Date("2026-12-15T14:20:00Z"),
+      });
+    } else if (sample.status === "paid") {
+      auditEntries.push(
+        {
+          payrollRunId: run.id,
+          actorId: opsUser.id,
+          action: "run_submitted",
+          beforeState: { status: "draft", version: 1 },
+          afterState: { status: "submitted", version: 2 },
+          comment: null,
+          createdAt: new Date("2026-11-19T11:10:00Z"),
+        },
+        {
+          payrollRunId: run.id,
+          actorId: acmeApprover.id,
+          action: "run_approved",
+          beforeState: { status: "submitted", version: 2 },
+          afterState: {
+            status: "approved",
+            version: 3,
+            decisionComment: sample.decisionComment,
+            approvedBy: acmeApprover.id,
+          },
+          comment: sample.decisionComment,
+          createdAt: sample.approvedAt ?? new Date("2026-11-20T10:00:00Z"),
+        },
+        {
+          payrollRunId: run.id,
+          actorId: opsUser.id,
+          action: "run_paid",
+          beforeState: { status: "approved", version: 3 },
+          afterState: {
+            status: "paid",
+            version: 4,
+            paidBy: opsUser.id,
+          },
+          comment: null,
+          createdAt: sample.paidAt ?? new Date("2026-11-25T09:00:00Z"),
+        },
+      );
+    }
+
+    await db.insert(auditLogs).values(auditEntries);
   }
 
   return {

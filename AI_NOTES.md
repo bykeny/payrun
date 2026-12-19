@@ -44,5 +44,11 @@ This log tracks how AI suggestions were evaluated, modified, or overridden while
   - All-or-nothing `POST /api/runs/:id/import-csv` endpoint inside a single DB transaction: validates every row first (returning `400 CSV_VALIDATION_ERROR` with `{ row, field, message }[]` and writing nothing on any error), checks `draft` status and optimistic `version`, replaces all lines, and records one `csv_imported` audit entry with before/after line counts.
   - Row-level validation error table rendered directly in the Run Detail CSV import panel alongside file upload, optional paste box, and template download.
 
+## Milestone 6: Audit Log Completeness & Timeline UI Polish
+- **Accepted**:
+  - Audited all 10 run-mutating routes (`run_created`, `line_added`, `line_updated`, `line_deleted`, `csv_imported`, `run_submitted`, `run_approved`, `run_rejected`, `run_reopened`, `run_paid`) inside their DB transactions and enriched `line_updated` / `line_deleted` with `employeeName` and `currency`.
+  - Expanded seeded audit histories so the demo `paid` run shows its full 4-step lifecycle and the `submitted` run shows creation + submission.
+  - Extracted `AuditTimeline.tsx` with `16px` action icons, event count, Newest/Oldest toggle, currency-formatted monetary diffs, employee subject tags, and collapsible raw JSON state inspection.
+
 ## Personal Notes
 - *(Add your own interview talking points and observations here.)*
