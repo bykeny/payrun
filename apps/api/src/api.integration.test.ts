@@ -6,7 +6,22 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "./app";
 import type { Database } from "./db";
 import { payrollRuns, users } from "./db/schema";
+import {
+  PAYROLL_RUN_STATUSES,
+  TRANSITION_ACTIONS,
+  TRANSITION_RULES,
+  USER_ROLES,
+  type PayrollRunStatus,
+  type TransitionAction,
+  type UserRole,
+} from "./domain/stateMachine";
 import { resetTestDb, setupTestDb } from "./test/dbHelper";
+
+const ROLE_EMAIL: Record<UserRole, string> = {
+  admin: "admin@payrun.demo",
+  ops: "ops@payrun.demo",
+  client_approver: "approver.acme@payrun.demo",
+};
 
 describe("PayRun API integration (PostgreSQL)", () => {
   let db: Database;
@@ -35,6 +50,19 @@ describe("PayRun API integration (PostgreSQL)", () => {
     const res = await agent.post("/api/auth/login").send({ email });
     expect(res.status).toBe(200);
     return agent;
+  }
+
+  async function getAcmeRun() {
+    const ops = await loginAs("ops@payrun.demo");
+    const runsRes = await ops.get("/api/runs?status=submitted");
+    const run = runsRes.body.runs[0] as {
+      id: string;
+      clientId: string;
+      version: number;
+      status: PayrollRunStatus;
+    };
+    expect(run).toBeDefined();
+    return run;
   }
 
   describe("auth & consistent error format", () => {
@@ -124,8 +152,32 @@ describe("PayRun API integration (PostgreSQL)", () => {
     });
   });
 
-  describe("payroll run creation, snapshotted payDate, transitions & audit log", () => {
-    it("auto-populates lines, snapshots payDate, runs full lifecycle, and records atomic audit trail", async () => {
+  describe("runs list filtering", () => {
+    it("filters runs by periodMonth and rejects invalid month input with 400", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+
+      const decRes = await ops.get("/api/runs?periodMonth=2026-12");
+      expect(decRes.status).toBe(200);
+      expect(decRes.body.runs).toHaveLength(2);
+      expect(
+        decRes.body.runs.every(
+          (r: { periodMonth: string }) => r.periodMonth === "2026-12-01",
+        ),
+      ).toBe(true);
+
+      const novRes = await ops.get("/api/runs?periodMonth=2026-11");
+      expect(novRes.status).toBe(200);
+      expect(novRes.body.runs).toHaveLength(1);
+      expect(novRes.body.runs[0].periodMonth).toBe("2026-11-01");
+
+      const badMonth = await ops.get("/api/runs?periodMonth=2026-99");
+      expect(badMonth.status).toBe(400);
+      expect(badMonth.body.error.code).toBe("VALIDATION_ERROR");
+    });
+  });
+
+  describe("every allowed transition through the API & audit trail", () => {
+    it("runs full lifecycle draft -> submitted -> rejected -> draft -> submitted -> approved -> paid (by ops)", async () => {
       const admin = await loginAs("admin@payrun.demo");
       const ops = await loginAs("ops@payrun.demo");
       const acmeApprover = await loginAs("approver.acme@payrun.demo");
@@ -136,7 +188,6 @@ describe("PayRun API integration (PostgreSQL)", () => {
       );
       expect(acme).toBeDefined();
 
-      // Create run for 2027-01
       const createRes = await ops
         .post("/api/runs")
         .send({ clientId: acme.id, periodMonth: "2027-01" });
@@ -236,31 +287,151 @@ describe("PayRun API integration (PostgreSQL)", () => {
         "run_paid",
       ]);
     });
+
+    it("allows admin (not approver) to transition approved -> paid", async () => {
+      const acmeApprover = await loginAs("approver.acme@payrun.demo");
+      const admin = await loginAs("admin@payrun.demo");
+      const run = await getAcmeRun();
+
+      const approveRes = await acmeApprover
+        .post(`/api/runs/${run.id}/approve`)
+        .send({ version: run.version });
+      expect(approveRes.status).toBe(200);
+
+      const payRes = await admin
+        .post(`/api/runs/${run.id}/pay`)
+        .send({ version: approveRes.body.run.version });
+      expect(payRes.status).toBe(200);
+      expect(payRes.body.run.status).toBe("paid");
+    });
   });
 
-  describe("optimistic locking, role errors, and separation of duties", () => {
-    it("returns 409 STALE_VERSION when submitting or approving with a stale version", async () => {
+  describe("exhaustive invalid transitions (409 INVALID_TRANSITION)", () => {
+    const invalidCases: Array<{
+      status: PayrollRunStatus;
+      action: TransitionAction;
+    }> = [];
+
+    for (const status of PAYROLL_RUN_STATUSES) {
+      for (const action of TRANSITION_ACTIONS) {
+        if (TRANSITION_RULES[action].from !== status) {
+          invalidCases.push({ status, action });
+        }
+      }
+    }
+
+    it.each(invalidCases)(
+      "returns 409 INVALID_TRANSITION when attempting $action on a $status run",
+      async ({ status, action }) => {
+        const run = await getAcmeRun();
+        const [approverUser] = await db
+          .select()
+          .from(users)
+          .where(eq(users.email, "approver.acme@payrun.demo"));
+
+        await db
+          .update(payrollRuns)
+          .set({
+            status,
+            approvedBy:
+              status === "approved" || status === "paid"
+                ? approverUser!.id
+                : null,
+          })
+          .where(eq(payrollRuns.id, run.id));
+
+        const allowedRole = TRANSITION_RULES[action].allowedRoles[0]!;
+        const agent = await loginAs(ROLE_EMAIL[allowedRole]);
+
+        const res = await agent
+          .post(`/api/runs/${run.id}/${action}`)
+          .send({ version: run.version, comment: "Valid comment" });
+
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe("INVALID_TRANSITION");
+      },
+    );
+  });
+
+  describe("exhaustive wrong role checks (403 FORBIDDEN_ROLE)", () => {
+    const forbiddenRoleCases: Array<{
+      action: TransitionAction;
+      role: UserRole;
+    }> = [];
+
+    for (const action of TRANSITION_ACTIONS) {
+      for (const role of USER_ROLES) {
+        if (!TRANSITION_RULES[action].allowedRoles.includes(role)) {
+          forbiddenRoleCases.push({ action, role });
+        }
+      }
+    }
+
+    it.each(forbiddenRoleCases)(
+      "returns 403 FORBIDDEN_ROLE when role $role attempts $action",
+      async ({ action, role }) => {
+        const run = await getAcmeRun();
+        const fromStatus = TRANSITION_RULES[action].from;
+
+        await db
+          .update(payrollRuns)
+          .set({ status: fromStatus })
+          .where(eq(payrollRuns.id, run.id));
+
+        const agent = await loginAs(ROLE_EMAIL[role]);
+        const res = await agent
+          .post(`/api/runs/${run.id}/${action}`)
+          .send({ version: run.version, comment: "Unauthorized attempt" });
+
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe("FORBIDDEN_ROLE");
+      },
+    );
+
+    it("returns 403 FORBIDDEN_ROLE when admin or client_approver attempts to edit a payroll line", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const draftRuns = await ops.get("/api/runs?status=draft");
+      const draftRun = draftRuns.body.runs[0];
+      const detail = await ops.get(`/api/runs/${draftRun.id}`);
+      const lineId = detail.body.lines[0].id as string;
+
+      for (const email of ["admin@payrun.demo", "approver.globex@payrun.demo"]) {
+        const agent = await loginAs(email);
+        const res = await agent
+          .patch(`/api/runs/${draftRun.id}/lines/${lineId}`)
+          .send({ grossCents: 100_000, version: draftRun.version });
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe("FORBIDDEN_ROLE");
+      }
+    });
+  });
+
+  describe("optimistic locking (409 STALE_VERSION)", () => {
+    it("returns 409 STALE_VERSION for stale submit, approve/reject race, reopen, pay, and line edit", async () => {
       const ops = await loginAs("ops@payrun.demo");
       const acmeApprover = await loginAs("approver.acme@payrun.demo");
 
-      const runsRes = await ops.get("/api/runs?status=submitted");
-      const submittedRun = runsRes.body.runs[0];
-      expect(submittedRun).toBeDefined();
-
-      // First approver acts on current version
+      // Approve vs concurrent reject race
+      const submittedRun = await getAcmeRun();
       const firstApprove = await acmeApprover
         .post(`/api/runs/${submittedRun.id}/approve`)
         .send({ version: submittedRun.version });
       expect(firstApprove.status).toBe(200);
 
-      // Second concurrent approver acting with the old version gets 409 STALE_VERSION
       const staleReject = await acmeApprover
         .post(`/api/runs/${submittedRun.id}/reject`)
         .send({ version: submittedRun.version, comment: "Too late" });
       expect(staleReject.status).toBe(409);
       expect(staleReject.body.error.code).toBe("STALE_VERSION");
 
-      // Also check draft line edit + stale submit
+      // Stale pay
+      const stalePay = await ops
+        .post(`/api/runs/${submittedRun.id}/pay`)
+        .send({ version: submittedRun.version });
+      expect(stalePay.status).toBe(409);
+      expect(stalePay.body.error.code).toBe("STALE_VERSION");
+
+      // Draft line edit + stale line edit + stale submit
       const draftRunsRes = await ops.get("/api/runs?status=draft");
       const draftRun = draftRunsRes.body.runs[0];
       const detailRes = await ops.get(`/api/runs/${draftRun.id}`);
@@ -271,72 +442,63 @@ describe("PayRun API integration (PostgreSQL)", () => {
         .send({ notes: "Updated", version: draftRun.version });
       expect(patchRes.status).toBe(200);
 
+      const staleLinePatch = await ops
+        .patch(`/api/runs/${draftRun.id}/lines/${lineId}`)
+        .send({ notes: "Stale write", version: draftRun.version });
+      expect(staleLinePatch.status).toBe(409);
+      expect(staleLinePatch.body.error.code).toBe("STALE_VERSION");
+
       const staleSubmit = await ops
         .post(`/api/runs/${draftRun.id}/submit`)
         .send({ version: draftRun.version });
       expect(staleSubmit.status).toBe(409);
       expect(staleSubmit.body.error.code).toBe("STALE_VERSION");
-    });
 
-    it("enforces role permissions (403) and invalid state transitions (409) and reject comment (400)", async () => {
-      const admin = await loginAs("admin@payrun.demo");
-      const ops = await loginAs("ops@payrun.demo");
-      const acmeApprover = await loginAs("approver.acme@payrun.demo");
-
-      const submittedRuns = await ops.get("/api/runs?status=submitted");
-      const submittedRun = submittedRuns.body.runs[0];
-
-      const draftRuns = await ops.get("/api/runs?status=draft");
-      const draftRun = draftRuns.body.runs[0];
-
-      // Wrong roles -> 403
-      const opsApprove = await ops
-        .post(`/api/runs/${submittedRun.id}/approve`)
-        .send({ version: submittedRun.version });
-      expect(opsApprove.status).toBe(403);
-      expect(opsApprove.body.error.code).toBe("FORBIDDEN_ROLE");
-
-      const adminSubmit = await admin
-        .post(`/api/runs/${draftRun.id}/submit`)
+      // Stale reopen
+      await db
+        .update(payrollRuns)
+        .set({ status: "rejected" })
+        .where(eq(payrollRuns.id, draftRun.id));
+      const staleReopen = await ops
+        .post(`/api/runs/${draftRun.id}/reopen`)
         .send({ version: draftRun.version });
-      expect(adminSubmit.status).toBe(403);
-      expect(adminSubmit.body.error.code).toBe("FORBIDDEN_ROLE");
-
-      const approverPay = await acmeApprover
-        .post(`/api/runs/${submittedRun.id}/pay`)
-        .send({ version: submittedRun.version });
-      expect(approverPay.status).toBe(403);
-      expect(approverPay.body.error.code).toBe("FORBIDDEN_ROLE");
-
-      // Reject without comment -> 400 COMMENT_REQUIRED
-      const blankReject = await acmeApprover
-        .post(`/api/runs/${submittedRun.id}/reject`)
-        .send({ version: submittedRun.version, comment: "   " });
-      expect(blankReject.status).toBe(400);
-      expect(blankReject.body.error.code).toBe("COMMENT_REQUIRED");
-
-      // Invalid transition (pay on draft) -> 409 INVALID_TRANSITION
-      const payDraft = await ops
-        .post(`/api/runs/${draftRun.id}/pay`)
-        .send({ version: draftRun.version });
-      expect(payDraft.status).toBe(409);
-      expect(payDraft.body.error.code).toBe("INVALID_TRANSITION");
+      expect(staleReopen.status).toBe(409);
+      expect(staleReopen.body.error.code).toBe("STALE_VERSION");
     });
+  });
 
-    it("forbids the user who approved a run from marking it paid (403 APPROVER_CANNOT_PAY)", async () => {
+  describe("reject comment validation (400 COMMENT_REQUIRED)", () => {
+    it.each([
+      { label: "omitted", body: {} },
+      { label: "empty string", body: { comment: "" } },
+      { label: "whitespace only", body: { comment: "   \t\n" } },
+    ])(
+      "returns 400 COMMENT_REQUIRED when comment is $label",
+      async ({ body }) => {
+        const acmeApprover = await loginAs("approver.acme@payrun.demo");
+        const run = await getAcmeRun();
+
+        const res = await acmeApprover
+          .post(`/api/runs/${run.id}/reject`)
+          .send({ version: run.version, ...body });
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe("COMMENT_REQUIRED");
+      },
+    );
+  });
+
+  describe("separation of duties (403 APPROVER_CANNOT_PAY)", () => {
+    it("forbids the user who approved a run from marking it paid and writes no run_paid audit row", async () => {
       const ops = await loginAs("ops@payrun.demo");
       const admin = await loginAs("admin@payrun.demo");
       const acmeApprover = await loginAs("approver.acme@payrun.demo");
 
-      const submittedRuns = await ops.get("/api/runs?status=submitted");
-      const run = submittedRuns.body.runs[0];
-
+      const run = await getAcmeRun();
       const approveRes = await acmeApprover
         .post(`/api/runs/${run.id}/approve`)
         .send({ version: run.version });
       expect(approveRes.status).toBe(200);
 
-      // Simulate approved_by matching ops user ID to verify separation-of-duties guard in API
       const [opsUser] = await db
         .select()
         .from(users)
@@ -354,7 +516,15 @@ describe("PayRun API integration (PostgreSQL)", () => {
       expect(sameUserPay.status).toBe(403);
       expect(sameUserPay.body.error.code).toBe("APPROVER_CANNOT_PAY");
 
-      // Status remains approved and another user (admin) can pay it
+      // Status stays approved and no run_paid audit log was created
+      const auditBefore = await ops.get(`/api/runs/${run.id}/audit`);
+      expect(
+        auditBefore.body.entries.some(
+          (e: { action: string }) => e.action === "run_paid",
+        ),
+      ).toBe(false);
+
+      // Another user (admin) can pay it
       const adminPay = await admin
         .post(`/api/runs/${run.id}/pay`)
         .send({ version: approveRes.body.run.version });
@@ -363,8 +533,8 @@ describe("PayRun API integration (PostgreSQL)", () => {
     });
   });
 
-  describe("cross-client data scoping", () => {
-    it("scopes lists to approver's client and returns 404 when accessing another client's run", async () => {
+  describe("cross-client data scoping (404 NOT_FOUND)", () => {
+    it("scopes lists to approver's client and returns 404 when accessing another client's run, lines, or audit", async () => {
       const ops = await loginAs("ops@payrun.demo");
       const acmeApprover = await loginAs("approver.acme@payrun.demo");
 
@@ -374,7 +544,6 @@ describe("PayRun API integration (PostgreSQL)", () => {
       );
       expect(globexRun).toBeDefined();
 
-      // Acme approver list only includes Acme runs
       const acmeRunsRes = await acmeApprover.get("/api/runs");
       expect(acmeRunsRes.status).toBe(200);
       expect(
@@ -383,7 +552,6 @@ describe("PayRun API integration (PostgreSQL)", () => {
         ),
       ).toBe(true);
 
-      // Dashboard also excludes Globex runs
       const dashRes = await acmeApprover.get("/api/dashboard");
       expect(dashRes.status).toBe(200);
       expect(
@@ -392,7 +560,6 @@ describe("PayRun API integration (PostgreSQL)", () => {
         ),
       ).toBe(true);
 
-      // Direct access to Globex run, audit, or transitions returns 404 NOT_FOUND
       const getGlobex = await acmeApprover.get(`/api/runs/${globexRun.id}`);
       expect(getGlobex.status).toBe(404);
       expect(getGlobex.body.error.code).toBe("NOT_FOUND");
@@ -415,7 +582,6 @@ describe("PayRun API integration (PostgreSQL)", () => {
       expect(rejectGlobex.status).toBe(404);
       expect(rejectGlobex.body.error.code).toBe("NOT_FOUND");
 
-      // Cross-client employee query returns 404
       const empCrossClient = await acmeApprover.get(
         `/api/employees?clientId=${globexRun.clientId}`,
       );

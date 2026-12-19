@@ -1,14 +1,67 @@
+import { useQuery } from "@tanstack/react-query";
+import { Navigate, Route, Routes } from "react-router-dom";
+import { AppShell } from "./components/AppShell";
+import { Skeleton } from "./components/Skeleton";
+import { ToastProvider } from "./components/Toast";
+import { api, ApiError } from "./lib/api";
+import { AdminPage } from "./pages/AdminPage";
+import { DashboardPage } from "./pages/DashboardPage";
+import { LoginPage } from "./pages/LoginPage";
+import { RunDetailPage } from "./pages/RunDetailPage";
+import { RunsListPage } from "./pages/RunsListPage";
+
+function AppRoutes() {
+  const meQuery = useQuery({
+    queryKey: ["me"],
+    queryFn: api.me,
+    retry: (failureCount, err) => {
+      if (err instanceof ApiError && err.status === 401) {
+        return false;
+      }
+      return failureCount < 1;
+    },
+  });
+
+  if (meQuery.isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-canvas p-6">
+        <div className="w-64 space-y-2">
+          <Skeleton className="h-5 w-24" />
+          <Skeleton className="h-3 w-48" />
+        </div>
+      </div>
+    );
+  }
+
+  const user = meQuery.data?.user;
+
+  if (!user) {
+    return (
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
+  }
+
+  return (
+    <AppShell user={user}>
+      <Routes>
+        <Route path="/login" element={<Navigate to="/" replace />} />
+        <Route path="/" element={<DashboardPage user={user} />} />
+        <Route path="/runs" element={<RunsListPage user={user} />} />
+        <Route path="/runs/:id" element={<RunDetailPage user={user} />} />
+        <Route path="/admin" element={<AdminPage user={user} />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </AppShell>
+  );
+}
+
 export default function App() {
   return (
-    <main className="min-h-screen flex items-center justify-center p-6">
-      <div className="max-w-md w-full rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-        <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-          PayRun
-        </h1>
-        <p className="mt-2 text-sm text-slate-600">
-          EOR payroll operations workspace setup is ready.
-        </p>
-      </div>
-    </main>
+    <ToastProvider>
+      <AppRoutes />
+    </ToastProvider>
   );
 }

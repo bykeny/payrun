@@ -1,1 +1,76 @@
 @import "tailwindcss";
+
+@theme {
+  /* Warm-gray neutral base */
+  --color-canvas: #F8F7F5;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #F3F2EE;
+  --color-border: #E5E2DC;
+  --color-border-strong: #CFCAC0;
+  --color-ink: #1C1B18;
+  --color-ink-muted: #5C5850;
+  --color-ink-subtle: #6E6A60;
+
+  /* Single accent: deep teal */
+  --color-accent: #0F5C58;
+  --color-accent-hover: #0B4946;
+  --color-accent-soft: #E8F3F2;
+
+  /* Semantic danger (destructive actions & overdue highlight) */
+  --color-danger: #991B1B;
+  --color-danger-bg: #FEF2F2;
+  --color-danger-border: #FECACA;
+
+  /* Status badge colors (WCAG AA contrast) */
+  --color-status-draft-bg: #EFECE6;
+  --color-status-draft-text: #44403C;
+  --color-status-draft-border: #D6D1C7;
+
+  --color-status-submitted-bg: #FEF3C7;
+  --color-status-submitted-text: #92400E;
+  --color-status-submitted-border: #FDE68A;
+
+  --color-status-approved-bg: #DBEAFE;
+  --color-status-approved-text: #1E40AF;
+  --color-status-approved-border: #BFDBFE;
+
+  --color-status-rejected-bg: #FEE2E2;
+  --color-status-rejected-text: #991B1B;
+  --color-status-rejected-border: #FECACA;
+
+  --color-status-paid-bg: #DCFCE7;
+  --color-status-paid-text: #166534;
+  --color-status-paid-border: #BBF7D0;
+
+  /* Typography */
+  --font-sans: "Inter Tight", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Border radius cap: 6px max */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+}
+
+@layer base {
+  *:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  select {
+    line-height: normal;
+  }
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

@@ -30,5 +30,13 @@ This log tracks how AI suggestions were evaluated, modified, or overridden while
   - Cross-client access by a `client_approver` returns `404 NOT_FOUND` (rather than `403`) on run detail, audit, transition, and client-filtered employee endpoints to avoid leaking existence of other clients' runs.
   - Mapped Docker Compose Postgres to host port `5433` (`5433:5432`) after discovering a pre-existing local Windows Postgres instance listening on `5432`.
 
+## Milestone 4: Web UI & Extended Integration Tests
+- **Accepted**:
+  - Extended `api.integration.test.ts` to cover all 20 invalid `(status, action)` pairs (`409 INVALID_TRANSITION`), all disallowed role combinations (`403 FORBIDDEN_ROLE`), stale versions across transitions and line edits (`409 STALE_VERSION`), blank/missing reject comments (`400 COMMENT_REQUIRED`), separation of duties (`403 APPROVER_CANNOT_PAY`), cross-client scoping (`404 NOT_FOUND`), and `periodMonth` filtering.
+  - Tailwind v4 `@theme` design tokens using warm-gray neutrals, single deep teal accent (`#0F5C58`), WCAG AA status badges, `Inter Tight` + `JetBrains Mono` tabular figures, `16px` Lucide icons, max `6px` radius, and hidden (not disabled) unauthorized transition actions.
+- **Deviations / Deferred**:
+  - Run Detail includes the Draft CSV import panel with a working CSV template download and file selector preview, while actual server-side transactional CSV upload and row-level error display are intentionally wired in Milestone 5 (no fake client-side import).
+  - Top bar includes an interactive Demo Role Switcher dropdown alongside the "Demo login" badge for fast reviewer testing across Admin, Ops, and Client Approver accounts.
+
 ## Personal Notes
 - *(Add your own interview talking points and observations here.)*

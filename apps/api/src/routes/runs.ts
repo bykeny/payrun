@@ -152,6 +152,13 @@ export function createRunsRouter(db: Database): Router {
         typeof req.query.clientId === "string" && req.query.clientId.length > 0
           ? req.query.clientId
           : undefined;
+      const rawPeriodMonth =
+        typeof req.query.periodMonth === "string" &&
+        req.query.periodMonth.length > 0
+          ? req.query.periodMonth
+          : typeof req.query.month === "string" && req.query.month.length > 0
+            ? req.query.month
+            : undefined;
 
       let statusFilter: PayrollRunStatus | undefined;
       if (rawStatus) {
@@ -165,6 +172,19 @@ export function createRunsRouter(db: Database): Router {
           );
         }
         statusFilter = rawStatus as PayrollRunStatus;
+      }
+
+      let periodMonthFilter: string | undefined;
+      if (rawPeriodMonth) {
+        try {
+          periodMonthFilter = normalizePeriodMonth(rawPeriodMonth);
+        } catch (err) {
+          throw new AppError(
+            400,
+            "VALIDATION_ERROR",
+            err instanceof Error ? err.message : "Invalid periodMonth filter",
+          );
+        }
       }
 
       const requestedClientId = rawClientId
@@ -183,6 +203,9 @@ export function createRunsRouter(db: Database): Router {
       const conditions: SQL[] = [];
       if (statusFilter) {
         conditions.push(eq(payrollRuns.status, statusFilter));
+      }
+      if (periodMonthFilter) {
+        conditions.push(eq(payrollRuns.periodMonth, periodMonthFilter));
       }
       if (user.role === "client_approver" && user.clientId) {
         conditions.push(eq(payrollRuns.clientId, user.clientId));
