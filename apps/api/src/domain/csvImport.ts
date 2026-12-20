@@ -1,4 +1,4 @@
-import { calculateEmployerCostCents } from "./countryRules";
+import { calculateEmployerCostCents, MAX_AMOUNT_CENTS } from "./countryRules";
 
 export interface CsvRowError {
   row: number;
@@ -282,6 +282,14 @@ export function parseAndValidatePayrollCsv(
           message:
             "gross_amount must be a non-negative number with up to 2 decimal places",
         });
+        rowValid = false;
+      } else if (grossCents > MAX_AMOUNT_CENTS) {
+        errors.push({
+          row: dataRow.rowNumber,
+          field: "gross_amount",
+          message: "gross_amount must be at most 1000000000.00",
+        });
+        grossCents = null;
         rowValid = false;
       }
     }

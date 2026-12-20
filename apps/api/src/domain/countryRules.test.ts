@@ -4,6 +4,7 @@ import {
   computePayDate,
   DEFAULT_EMPLOYER_RATE_BPS,
   getCountryRule,
+  isSupportedCurrency,
   normalizePeriodMonth,
   summarizeTotalsByCurrency,
 } from "./countryRules";
@@ -123,6 +124,20 @@ describe("countryRules", () => {
       expect(() => computePayDate("2026-12", 0)).toThrow(RangeError);
       expect(() => computePayDate("2026-12", 29)).toThrow(RangeError);
       expect(() => computePayDate("2026-12", 15.5)).toThrow(RangeError);
+    });
+  });
+
+  describe("isSupportedCurrency", () => {
+    it("accepts currencies with 2 decimal places", () => {
+      for (const code of ["EUR", "USD", "SGD", "PHP", "gbp"]) {
+        expect(isSupportedCurrency(code)).toBe(true);
+      }
+    });
+
+    it("rejects currencies whose minor unit is not 1/100", () => {
+      expect(isSupportedCurrency("JPY")).toBe(false); // 0 decimals
+      expect(isSupportedCurrency("KWD")).toBe(false); // 3 decimals
+      expect(isSupportedCurrency("not a code")).toBe(false);
     });
   });
 });

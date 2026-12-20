@@ -4,7 +4,7 @@ import type { DashboardResponse } from "../contracts";
 import type { Database } from "../db";
 import { clients, payrollRuns } from "../db/schema";
 import type { PayrollRunStatus } from "../domain/stateMachine";
-import { requireAuth } from "../http/auth";
+import { clientScopeOf, requireAuth } from "../http/auth";
 import { asyncHandler } from "../http/errors";
 
 export function createDashboardRouter(db: Database): Router {
@@ -15,10 +15,10 @@ export function createDashboardRouter(db: Database): Router {
     "/",
     asyncHandler(async (req, res) => {
       const user = req.user!;
-      const clientFilter =
-        user.role === "client_approver" && user.clientId
-          ? eq(payrollRuns.clientId, user.clientId)
-          : undefined;
+      const scopeClientId = clientScopeOf(user);
+      const clientFilter = scopeClientId
+        ? eq(payrollRuns.clientId, scopeClientId)
+        : undefined;
 
       const runs = await db
         .select({

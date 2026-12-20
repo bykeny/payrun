@@ -1,4 +1,5 @@
 import type {
+  AddLineRequest,
   AuditResponse,
   Client,
   Country,
@@ -8,10 +9,12 @@ import type {
   DeleteLineResponse,
   DemoUsersResponse,
   Employee,
+  ImportCsvRequest,
   LineResponse,
   PayrollRunDetail,
   RunListResponse,
   RunResponse,
+  UpdateLineRequest,
   UserResponse,
 } from "@payrun/contracts";
 
@@ -188,12 +191,7 @@ export const api = {
 
   addLine: (
     runId: string,
-    data: {
-      employeeId: string;
-      grossCents: number;
-      notes?: string | null;
-      version: number;
-    },
+    data: AddLineRequest,
   ) =>
     apiFetch<LineResponse>(
       `/api/runs/${runId}/lines`,
@@ -205,7 +203,7 @@ export const api = {
   updateLine: (
     runId: string,
     lineId: string,
-    data: { grossCents?: number; notes?: string | null; version: number },
+    data: UpdateLineRequest,
   ) =>
     apiFetch<LineResponse>(
       `/api/runs/${runId}/lines/${lineId}`,
@@ -222,7 +220,7 @@ export const api = {
         body: JSON.stringify({ version }),
       },
     ),
-  importCsv: (runId: string, data: { csv: string; version: number }) =>
+  importCsv: (runId: string, data: ImportCsvRequest) =>
     apiFetch<CsvImportResponse>(`/api/runs/${runId}/import-csv`, {
       method: "POST",
       body: JSON.stringify(data),

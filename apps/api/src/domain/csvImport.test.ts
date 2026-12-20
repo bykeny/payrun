@@ -177,4 +177,27 @@ describe("parseAndValidatePayrollCsv", () => {
       ]);
     }
   });
+
+  it("accepts the maximum amount and rejects anything above it", () => {
+    const atMax = parseAndValidatePayrollCsv(
+      "employee_email,gross_amount\nliisa.magi@acmenordic.demo,1000000000.00",
+      EMPLOYEES,
+    );
+    expect(atMax.ok).toBe(true);
+
+    const aboveMax = parseAndValidatePayrollCsv(
+      "employee_email,gross_amount\nliisa.magi@acmenordic.demo,1000000000.01",
+      EMPLOYEES,
+    );
+    expect(aboveMax).toEqual({
+      ok: false,
+      errors: [
+        {
+          row: 2,
+          field: "gross_amount",
+          message: "gross_amount must be at most 1000000000.00",
+        },
+      ],
+    });
+  });
 });

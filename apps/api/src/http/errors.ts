@@ -44,22 +44,48 @@ export function asyncHandler(
   };
 }
 
-function getPgErrorCode(err: unknown): string | undefined {
+/** Reads a string field from a pg error, or from the error it wraps. */
+function getPgErrorField(
+  err: unknown,
+  field: "code" | "constraint",
+): string | undefined {
   if (typeof err !== "object" || err === null) {
     return undefined;
   }
-  const direct = (err as { code?: unknown }).code;
+  const direct = (err as Record<string, unknown>)[field];
   if (typeof direct === "string") {
     return direct;
   }
   const cause = (err as { cause?: unknown }).cause;
   if (typeof cause === "object" && cause !== null) {
-    const causeCode = (cause as { code?: unknown }).code;
-    if (typeof causeCode === "string") {
-      return causeCode;
+    const causeValue = (cause as Record<string, unknown>)[field];
+    if (typeof causeValue === "string") {
+      return causeValue;
     }
   }
   return undefined;
+}
+
+/** User-facing messages for unique constraints (see db/schema.ts). */
+const UNIQUE_VIOLATION_MESSAGES: Record<string, string> = {
+  payroll_runs_client_period_unique:
+    "A payroll run for this client and month already exists.",
+  payroll_lines_run_employee_unique:
+    "This employee is already on the payroll run.",
+  employees_client_email_unique:
+    "An employee with this email already exists for this client.",
+  clients_name_unique: "A client with this name already exists.",
+  countries_pkey: "A country with this code already exists.",
+  users_email_unique: "A user with this email already exists.",
+};
+
+/** Errors raised by express.json() before a route runs. */
+function getBodyParserErrorType(err: unknown): string | undefined {
+  if (typeof err !== "object" || err === null) {
+    return undefined;
+  }
+  const type = (err as { type?: unknown }).type;
+  return typeof type === "string" ? type : undefined;
 }
 
 export function errorMiddleware(
@@ -74,11 +100,17 @@ export function errorMiddleware(
   }
 
   if (err instanceof ZodError) {
+    // Surface the first problem in the message so UIs that only show
+    // `message` still tell the user what to fix; `details` has all of them.
+    const first = err.issues[0];
+    const summary = first
+      ? `: ${first.path.length > 0 ? `${first.path.join(".")}: ` : ""}${first.message}`
+      : "";
     sendError(
       res,
       400,
       "VALIDATION_ERROR",
-      "Validation failed",
+      `Validation failed${summary}`,
       err.issues.map((issue) => ({
         path: issue.path.join("."),
         message: issue.message,
@@ -87,9 +119,26 @@ export function errorMiddleware(
     return;
   }
 
-  const pgCode = getPgErrorCode(err);
+  const bodyErrorType = getBodyParserErrorType(err);
+  if (bodyErrorType === "entity.parse.failed") {
+    sendError(res, 400, "INVALID_JSON", "Request body is not valid JSON");
+    return;
+  }
+  if (bodyErrorType === "entity.too.large") {
+    sendError(res, 413, "PAYLOAD_TOO_LARGE", "Request body is too large");
+    return;
+  }
+
+  const pgCode = getPgErrorField(err, "code");
   if (pgCode === "23505") {
-    sendError(res, 409, "CONFLICT", "Resource already exists");
+    const constraint = getPgErrorField(err, "constraint");
+    sendError(
+      res,
+      409,
+      "ALREADY_EXISTS",
+      (constraint && UNIQUE_VIOLATION_MESSAGES[constraint]) ??
+        "Resource already exists",
+    );
     return;
   }
   if (pgCode === "23503") {
@@ -98,6 +147,11 @@ export function errorMiddleware(
   }
   if (pgCode === "22P02") {
     sendError(res, 400, "INVALID_INPUT", "Invalid identifier or input syntax");
+    return;
+  }
+  if (pgCode === "22003") {
+    // Validation caps amounts, so this is a backstop for numeric overflow.
+    sendError(res, 400, "OUT_OF_RANGE", "A numeric value is out of range");
     return;
   }
   if (pgCode === "23514") {

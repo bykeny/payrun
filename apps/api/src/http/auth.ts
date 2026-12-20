@@ -26,6 +26,28 @@ declare global {
   }
 }
 
+/**
+ * The client whose data `user` is limited to, or `null` for staff roles
+ * (admin, ops), who see every client.
+ *
+ * Fails closed: a client approver without a client gets an error, never an
+ * unfiltered query. The DB CHECK `users_approver_client_scope` makes that
+ * state impossible today; this keeps routes safe if that ever changes.
+ */
+export function clientScopeOf(user: AuthUser): string | null {
+  if (user.role !== "client_approver") {
+    return null;
+  }
+  if (!user.clientId) {
+    throw new AppError(
+      403,
+      "NO_CLIENT_SCOPE",
+      "This approver account is not linked to a client",
+    );
+  }
+  return user.clientId;
+}
+
 interface JwtPayload {
   sub: string;
 }

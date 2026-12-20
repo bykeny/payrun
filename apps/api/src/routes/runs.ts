@@ -2,15 +2,19 @@ import { and, asc, count, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import type {
+  AddLineRequest,
   AuditResponse,
   CreateRunRequest,
   CsvImportResponse,
+  DeleteLineRequest,
   DeleteLineResponse,
+  ImportCsvRequest,
   LineResponse,
   PayrollRunDetail,
   RunListResponse,
   RunResponse,
   TransitionRequest,
+  UpdateLineRequest,
 } from "../contracts";
 import type { Database } from "../db";
 import {
@@ -25,6 +29,7 @@ import {
 import {
   calculateEmployerCostCents,
   computePayDate,
+  MAX_AMOUNT_CENTS,
   normalizePeriodMonth,
   summarizeTotalsByCurrency,
 } from "../domain/countryRules";
@@ -38,7 +43,12 @@ import {
   type PayrollRunStatus,
   type TransitionAction,
 } from "../domain/stateMachine";
-import { requireAuth, requireRole, type AuthUser } from "../http/auth";
+import {
+  clientScopeOf,
+  requireAuth,
+  requireRole,
+  type AuthUser,
+} from "../http/auth";
 import { AppError, asyncHandler } from "../http/errors";
 
 type DbExecutor = Pick<Database, "select" | "insert" | "update" | "delete">;
@@ -50,39 +60,43 @@ const createRunSchema = z.object({
   periodMonth: z.string().min(1),
 }) satisfies z.ZodType<CreateRunRequest>;
 
+const grossCentsSchema = z.number().int().min(0).max(MAX_AMOUNT_CENTS);
+
+// `version` is required on every line write: without it the server could not
+// tell a stale client from a current one, and a stale write would win.
+const versionSchema = z.number().int().min(1);
+
 const createLineSchema = z.object({
   employeeId: z.string().uuid(),
-  grossCents: z.number().int().min(0),
+  grossCents: grossCentsSchema,
   notes: z.string().trim().max(500).nullable().optional(),
-  version: z.number().int().min(1).optional(),
-});
+  version: versionSchema,
+}) satisfies z.ZodType<AddLineRequest>;
 
 const updateLineSchema = z
   .object({
-    grossCents: z.number().int().min(0).optional(),
+    grossCents: grossCentsSchema.optional(),
     notes: z.string().trim().max(500).nullable().optional(),
-    version: z.number().int().min(1).optional(),
+    version: versionSchema,
   })
   .refine(
     (data) => data.grossCents !== undefined || data.notes !== undefined,
     { message: "At least grossCents or notes must be provided" },
-  );
+  ) satisfies z.ZodType<UpdateLineRequest>;
 
-const deleteLineBodySchema = z
-  .object({
-    version: z.number().int().min(1).optional(),
-  })
-  .optional();
+const deleteLineBodySchema = z.object({
+  version: versionSchema,
+}) satisfies z.ZodType<DeleteLineRequest>;
 
 const transitionBodySchema = z.object({
-  version: z.number().int().min(1),
+  version: versionSchema,
   comment: z.string().max(1000).nullable().optional(),
 }) satisfies z.ZodType<TransitionRequest>;
 
 const importCsvSchema = z.object({
   csv: z.string(),
-  version: z.number().int().min(1).optional(),
-});
+  version: versionSchema,
+}) satisfies z.ZodType<ImportCsvRequest>;
 
 const AUDIT_ACTION_BY_TRANSITION: Record<TransitionAction, string> = {
   submit: "run_submitted",
@@ -106,11 +120,9 @@ async function loadScopedRun(
   user: AuthUser,
 ) {
   const conditions: SQL[] = [eq(payrollRuns.id, runId)];
-  if (user.role === "client_approver") {
-    if (!user.clientId) {
-      throw new AppError(404, "NOT_FOUND", "Payroll run not found");
-    }
-    conditions.push(eq(payrollRuns.clientId, user.clientId));
+  const scopeClientId = clientScopeOf(user);
+  if (scopeClientId) {
+    conditions.push(eq(payrollRuns.clientId, scopeClientId));
   }
 
   const [run] = await executor
@@ -232,10 +244,11 @@ export function createRunsRouter(db: Database): Router {
         ? parseUuid(rawClientId, "clientId")
         : undefined;
 
+      const scopeClientId = clientScopeOf(user);
       if (
-        user.role === "client_approver" &&
+        scopeClientId &&
         requestedClientId &&
-        requestedClientId !== user.clientId
+        requestedClientId !== scopeClientId
       ) {
         res.json({ runs: [] });
         return;
@@ -248,8 +261,8 @@ export function createRunsRouter(db: Database): Router {
       if (periodMonthFilter) {
         conditions.push(eq(payrollRuns.periodMonth, periodMonthFilter));
       }
-      if (user.role === "client_approver" && user.clientId) {
-        conditions.push(eq(payrollRuns.clientId, user.clientId));
+      if (scopeClientId) {
+        conditions.push(eq(payrollRuns.clientId, scopeClientId));
       } else if (requestedClientId) {
         conditions.push(eq(payrollRuns.clientId, requestedClientId));
       }
@@ -493,8 +506,7 @@ export function createRunsRouter(db: Database): Router {
           );
         }
 
-        const expectedVersion = body.version ?? run.version;
-        const updatedRun = await bumpRunVersion(tx, run.id, expectedVersion);
+        const updatedRun = await bumpRunVersion(tx, run.id, body.version);
 
         const [employee] = await tx
           .select()
@@ -584,8 +596,7 @@ export function createRunsRouter(db: Database): Router {
           );
         }
 
-        const expectedVersion = body.version ?? run.version;
-        const updatedRun = await bumpRunVersion(tx, run.id, expectedVersion);
+        const updatedRun = await bumpRunVersion(tx, run.id, body.version);
 
         const [existingLine] = await tx
           .select({
@@ -691,8 +702,7 @@ export function createRunsRouter(db: Database): Router {
           );
         }
 
-        const expectedVersion = body?.version ?? run.version;
-        const updatedRun = await bumpRunVersion(tx, run.id, expectedVersion);
+        const updatedRun = await bumpRunVersion(tx, run.id, body.version);
 
         const [deletedLine] = await tx
           .delete(payrollLines)
@@ -910,8 +920,7 @@ export function createRunsRouter(db: Database): Router {
           );
         }
 
-        const expectedVersion = body.version ?? run.version;
-        const updatedRun = await bumpRunVersion(tx, run.id, expectedVersion);
+        const updatedRun = await bumpRunVersion(tx, run.id, body.version);
 
         const [beforeCountRow] = await tx
           .select({ total: count() })

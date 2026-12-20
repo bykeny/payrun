@@ -24,6 +24,35 @@ export interface CurrencyTotal {
 
 export const DEFAULT_EMPLOYER_RATE_BPS = 1500;
 
+/**
+ * Upper bound for any single amount (gross salary, line gross): 1,000,000,000.00
+ * in minor units. Far above any real monthly salary, and low enough that
+ * employer cost and per-currency totals stay well inside
+ * Number.MAX_SAFE_INTEGER, so integer maths never loses precision.
+ */
+export const MAX_AMOUNT_CENTS = 100_000_000_000;
+
+/**
+ * Amounts are stored in minor units and the app assumes 1 major unit = 100
+ * minor units (parsing, formatting, CSV). Only currencies with exactly two
+ * decimal places are therefore accepted (EUR, USD, SGD, PHP… but not JPY or
+ * KWD). Uses the runtime's ISO 4217 data via Intl.
+ */
+export function currencyMinorUnitDigits(currency: string): number | null {
+  try {
+    return new Intl.NumberFormat("en", {
+      style: "currency",
+      currency: currency.trim().toUpperCase(),
+    }).resolvedOptions().maximumFractionDigits ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function isSupportedCurrency(currency: string): boolean {
+  return currencyMinorUnitDigits(currency) === 2;
+}
+
 export const COUNTRY_RULES: Readonly<
   Record<string, Omit<CountryRule, "isDefault">>
 > = {

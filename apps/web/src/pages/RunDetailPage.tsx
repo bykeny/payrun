@@ -122,7 +122,13 @@ export function RunDetailPage({ user }: { user: User }) {
   }
 
   function handleMutationError(err: unknown, fallback: string) {
-    if (err instanceof ApiError && err.status === 409) {
+    // A 409 means the run moved on under us (stale version, no longer
+    // editable): show the reload banner. A duplicate is a plain input error.
+    if (
+      err instanceof ApiError &&
+      err.status === 409 &&
+      err.code !== "ALREADY_EXISTS"
+    ) {
       setConflictBanner(true);
       setDecisionMode(null);
       return;
@@ -272,7 +278,7 @@ export function RunDetailPage({ user }: { user: User }) {
     if (!runQuery.data) return;
     const cents = parseMajorToCents(editGross);
     if (cents === null) {
-      setLineError("Enter a valid non-negative gross amount (up to 2 decimals).");
+      setLineError("Enter a non-negative amount with up to 2 decimals, at most 1,000,000,000.00.");
       return;
     }
     setLineError(null);
@@ -293,7 +299,7 @@ export function RunDetailPage({ user }: { user: User }) {
     }
     const cents = parseMajorToCents(addGross);
     if (cents === null) {
-      setLineError("Enter a valid non-negative gross amount (up to 2 decimals).");
+      setLineError("Enter a non-negative amount with up to 2 decimals, at most 1,000,000,000.00.");
       return;
     }
     setLineError(null);

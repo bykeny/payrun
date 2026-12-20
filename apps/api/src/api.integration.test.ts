@@ -152,6 +152,211 @@ describe("PayRun API integration (PostgreSQL)", () => {
     });
   });
 
+  describe("bad input returns 4xx, not 500", () => {
+    it("rejects malformed JSON (400) and bodies over 1 MB (413)", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+
+      const badJson = await ops
+        .post("/api/runs")
+        .set("Content-Type", "application/json")
+        .send("{bad");
+      expect(badJson.status).toBe(400);
+      expect(badJson.body.error.code).toBe("INVALID_JSON");
+
+      const tooBig = await ops
+        .post("/api/runs")
+        .set("Content-Type", "application/json")
+        .send(JSON.stringify({ csv: "x".repeat(1_100_000) }));
+      expect(tooBig.status).toBe(413);
+      expect(tooBig.body.error.code).toBe("PAYLOAD_TOO_LARGE");
+    });
+
+    it("rejects amounts above the cap on employees and lines", async () => {
+      const admin = await loginAs("admin@payrun.demo");
+      const ops = await loginAs("ops@payrun.demo");
+      const { clients } = (await admin.get("/api/clients")).body;
+
+      const hugeEmployee = await admin.post("/api/employees").send({
+        clientId: clients[0].id,
+        name: "Too Rich",
+        email: "rich@payrun.demo",
+        countryCode: "EE",
+        monthlyGrossCents: 1e20,
+      });
+      expect(hugeEmployee.status).toBe(400);
+      expect(hugeEmployee.body.error.code).toBe("VALIDATION_ERROR");
+
+      const [draft] = (await ops.get("/api/runs?status=draft")).body.runs;
+      const detail = (await ops.get(`/api/runs/${draft.id}`)).body;
+      const line = detail.lines[0];
+      const hugeLine = await ops
+        .patch(`/api/runs/${draft.id}/lines/${line.id}`)
+        .send({ grossCents: Number.MAX_SAFE_INTEGER + 2, version: draft.version });
+      expect(hugeLine.status).toBe(400);
+      expect(hugeLine.body.error.code).toBe("VALIDATION_ERROR");
+
+      const after = (await ops.get(`/api/runs/${draft.id}`)).body;
+      expect(after.run.version).toBe(draft.version);
+    });
+  });
+
+  describe("version is required on every line write", () => {
+    it("rejects add, update, delete and CSV import without version and changes nothing", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const [draft] = (await ops.get("/api/runs?status=draft")).body.runs;
+      const before = (await ops.get(`/api/runs/${draft.id}`)).body;
+      const line = before.lines[0];
+      const { employees } = (
+        await ops.get(`/api/employees?clientId=${draft.clientId}`)
+      ).body;
+
+      const attempts = [
+        ops
+          .post(`/api/runs/${draft.id}/lines`)
+          .send({ employeeId: employees[0].id, grossCents: 100 }),
+        ops
+          .patch(`/api/runs/${draft.id}/lines/${line.id}`)
+          .send({ grossCents: 100 }),
+        ops.delete(`/api/runs/${draft.id}/lines/${line.id}`).send({}),
+        ops.delete(`/api/runs/${draft.id}/lines/${line.id}`),
+        ops.post(`/api/runs/${draft.id}/import-csv`).send({
+          csv: `employee_email,gross_amount\n${line.employeeEmail},1.00`,
+        }),
+      ];
+      for (const res of await Promise.all(attempts)) {
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe("VALIDATION_ERROR");
+      }
+
+      const after = (await ops.get(`/api/runs/${draft.id}`)).body;
+      expect(after.run.version).toBe(before.run.version);
+      expect(after.lines).toEqual(before.lines);
+    });
+  });
+
+  describe("currency follows the employee's country", () => {
+    it("derives the currency, rejects a mismatch, and re-derives it when the country changes", async () => {
+      const admin = await loginAs("admin@payrun.demo");
+      const { clients } = (await admin.get("/api/clients")).body;
+      const clientId = clients[0].id;
+
+      const mismatch = await admin.post("/api/employees").send({
+        clientId,
+        name: "Yen Paid",
+        email: "yen@payrun.demo",
+        countryCode: "EE",
+        currency: "JPY",
+        monthlyGrossCents: 100_000,
+      });
+      expect(mismatch.status).toBe(400);
+      expect(mismatch.body.error.code).toBe("CURRENCY_MISMATCH");
+
+      const derived = await admin.post("/api/employees").send({
+        clientId,
+        name: "Euro Paid",
+        email: "euro@payrun.demo",
+        countryCode: "EE",
+        monthlyGrossCents: 100_000,
+      });
+      expect(derived.status).toBe(201);
+      expect(derived.body.employee.currency).toBe("EUR");
+
+      const moved = await admin
+        .patch(`/api/employees/${derived.body.employee.id}`)
+        .send({ countryCode: "SG" });
+      expect(moved.status).toBe(200);
+      expect(moved.body.employee.currency).toBe("SGD");
+
+      const badCurrencyOnly = await admin
+        .patch(`/api/employees/${derived.body.employee.id}`)
+        .send({ currency: "EUR" });
+      expect(badCurrencyOnly.status).toBe(400);
+      expect(badCurrencyOnly.body.error.code).toBe("CURRENCY_MISMATCH");
+
+      const unknownCountry = await admin.post("/api/employees").send({
+        clientId,
+        name: "Nowhere",
+        email: "nowhere@payrun.demo",
+        countryCode: "ZZ",
+        monthlyGrossCents: 100_000,
+      });
+      expect(unknownCountry.status).toBe(400);
+      expect(unknownCountry.body.error.code).toBe("INVALID_REFERENCE");
+    });
+
+    it("only accepts countries whose currency has 2 decimal places", async () => {
+      const admin = await loginAs("admin@payrun.demo");
+      const japan = await admin
+        .post("/api/countries")
+        .send({ code: "JP", name: "Japan", currency: "JPY" });
+      expect(japan.status).toBe(400);
+      expect(japan.body.error.code).toBe("VALIDATION_ERROR");
+      expect(japan.body.error.message).toMatch(/2 decimal places/);
+    });
+  });
+
+  describe("duplicates get a specific 409 message", () => {
+    it("names the duplicate run, client, employee, line and country", async () => {
+      const admin = await loginAs("admin@payrun.demo");
+      const ops = await loginAs("ops@payrun.demo");
+      const { clients } = (await admin.get("/api/clients")).body;
+      const [existingRun] = (await ops.get("/api/runs?status=draft")).body.runs;
+      const detail = (await ops.get(`/api/runs/${existingRun.id}`)).body;
+
+      const cases: Array<[Promise<request.Response>, string]> = [
+        [
+          ops.post("/api/runs").send({
+            clientId: existingRun.clientId,
+            periodMonth: existingRun.periodMonth.slice(0, 7),
+          }),
+          "A payroll run for this client and month already exists.",
+        ],
+        [
+          admin.post("/api/clients").send({
+            name: clients[0].name,
+            countryCode: "EE",
+            payDay: 10,
+          }),
+          "A client with this name already exists.",
+        ],
+        [
+          admin
+            .post("/api/countries")
+            .send({ code: "EE", name: "Estonia", currency: "EUR" }),
+          "A country with this code already exists.",
+        ],
+        [
+          ops.post(`/api/runs/${existingRun.id}/lines`).send({
+            employeeId: detail.lines[0].employeeId,
+            grossCents: 100,
+            version: existingRun.version,
+          }),
+          "This employee is already on the payroll run.",
+        ],
+      ];
+      for (const [pending, message] of cases) {
+        const res = await pending;
+        expect(res.status).toBe(409);
+        expect(res.body.error).toEqual({ code: "ALREADY_EXISTS", message });
+      }
+
+      const { employees } = (
+        await admin.get(`/api/employees?clientId=${existingRun.clientId}`)
+      ).body;
+      const dupEmployee = await admin.post("/api/employees").send({
+        clientId: existingRun.clientId,
+        name: "Copy",
+        email: employees[0].email,
+        countryCode: employees[0].countryCode,
+        monthlyGrossCents: 100,
+      });
+      expect(dupEmployee.status).toBe(409);
+      expect(dupEmployee.body.error.message).toBe(
+        "An employee with this email already exists for this client.",
+      );
+    });
+  });
+
   describe("runs list filtering", () => {
     it("filters runs by periodMonth and rejects invalid month input with 400", async () => {
       const ops = await loginAs("ops@payrun.demo");

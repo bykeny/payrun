@@ -151,6 +151,32 @@ export interface CreateRunRequest {
   periodMonth: string;
 }
 
+/**
+ * Every write to a run's lines carries the run `version` the client last saw.
+ * A mismatch is rejected with 409 STALE_VERSION (optimistic locking).
+ */
+export interface AddLineRequest {
+  employeeId: string;
+  grossCents: number;
+  notes?: string | null;
+  version: number;
+}
+
+export interface UpdateLineRequest {
+  grossCents?: number;
+  notes?: string | null;
+  version: number;
+}
+
+export interface DeleteLineRequest {
+  version: number;
+}
+
+export interface ImportCsvRequest {
+  csv: string;
+  version: number;
+}
+
 export interface TransitionRequest {
   version: number;
   comment?: string | null;

@@ -17,13 +17,16 @@ export function centsToMajorString(cents: number): string {
   return (cents / 100).toFixed(2);
 }
 
+/** Mirrors MAX_AMOUNT_CENTS in the API (apps/api/src/domain/countryRules.ts). */
+export const MAX_AMOUNT_CENTS = 100_000_000_000;
+
 export function parseMajorToCents(raw: string): number | null {
   const cleaned = raw.trim().replaceAll(",", "");
   if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) {
     return null;
   }
   const value = Math.round(Number(cleaned) * 100);
-  if (!Number.isSafeInteger(value) || value < 0) {
+  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_AMOUNT_CENTS) {
     return null;
   }
   return value;

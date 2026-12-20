@@ -3,7 +3,8 @@ import { Router } from "express";
 import { z } from "zod";
 import type { Database } from "../db";
 import { clients, countries, employees } from "../db/schema";
-import { requireAuth, requireRole } from "../http/auth";
+import { isSupportedCurrency, MAX_AMOUNT_CENTS } from "../domain/countryRules";
+import { clientScopeOf, requireAuth, requireRole } from "../http/auth";
 import { AppError, asyncHandler } from "../http/errors";
 
 const uuidSchema = z.string().uuid();
@@ -19,7 +20,11 @@ const createCountrySchema = z.object({
     .string()
     .trim()
     .toUpperCase()
-    .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code"),
+    .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code")
+    .refine(isSupportedCurrency, {
+      message:
+        "Only currencies with 2 decimal places are supported (amounts are stored in cents)",
+    }),
 });
 
 const createClientSchema = z.object({
@@ -47,12 +52,15 @@ const createEmployeeSchema = z.object({
     .trim()
     .toUpperCase()
     .regex(/^[A-Z]{2}$/, "Country code must be a 2-letter ISO code"),
+  // Optional: the employee is always paid in their country's currency. If sent,
+  // it must match (kept so older clients that send it keep working).
   currency: z
     .string()
     .trim()
     .toUpperCase()
-    .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code"),
-  monthlyGrossCents: z.number().int().min(0),
+    .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code")
+    .optional(),
+  monthlyGrossCents: z.number().int().min(0).max(MAX_AMOUNT_CENTS),
   active: z.boolean().optional(),
 });
 
@@ -62,6 +70,36 @@ const updateEmployeeSchema = createEmployeeSchema
   .refine((data) => Object.keys(data).length > 0, {
     message: "At least one field must be provided",
   });
+
+/**
+ * Resolves the currency an employee is paid in: always the currency of their
+ * country. A different `requested` currency is a client error.
+ */
+async function resolveEmployeeCurrency(
+  db: Database,
+  countryCode: string,
+  requested: string | undefined,
+): Promise<string> {
+  const [country] = await db
+    .select({ currency: countries.currency })
+    .from(countries)
+    .where(eq(countries.code, countryCode));
+  if (!country) {
+    throw new AppError(
+      400,
+      "INVALID_REFERENCE",
+      `Unknown country "${countryCode}"`,
+    );
+  }
+  if (requested !== undefined && requested !== country.currency) {
+    throw new AppError(
+      400,
+      "CURRENCY_MISMATCH",
+      `Employees in ${countryCode} are paid in ${country.currency}, not ${requested}`,
+    );
+  }
+  return country.currency;
+}
 
 function parseUuid(raw: string, label: string): string {
   const parsed = uuidSchema.safeParse(raw);
@@ -103,12 +141,12 @@ export function createAdminRouter(db: Database): Router {
     auth,
     asyncHandler(async (req, res) => {
       const user = req.user!;
-      const rows =
-        user.role === "client_approver" && user.clientId
+      const scopeClientId = clientScopeOf(user);
+      const rows = scopeClientId
           ? await db
               .select()
               .from(clients)
-              .where(eq(clients.id, user.clientId))
+              .where(eq(clients.id, scopeClientId))
               .orderBy(asc(clients.name))
           : await db.select().from(clients).orderBy(asc(clients.name));
 
@@ -162,13 +200,12 @@ export function createAdminRouter(db: Database): Router {
 
       const conditions: SQL[] = [];
 
-      if (user.role === "client_approver") {
-        if (requestedClientId && requestedClientId !== user.clientId) {
+      const scopeClientId = clientScopeOf(user);
+      if (scopeClientId) {
+        if (requestedClientId && requestedClientId !== scopeClientId) {
           throw new AppError(404, "NOT_FOUND", "Client not found");
         }
-        if (user.clientId) {
-          conditions.push(eq(employees.clientId, user.clientId));
-        }
+        conditions.push(eq(employees.clientId, scopeClientId));
       } else if (requestedClientId) {
         conditions.push(eq(employees.clientId, requestedClientId));
       }
@@ -189,7 +226,15 @@ export function createAdminRouter(db: Database): Router {
     requireRole("admin"),
     asyncHandler(async (req, res) => {
       const body = createEmployeeSchema.parse(req.body);
-      const [created] = await db.insert(employees).values(body).returning();
+      const currency = await resolveEmployeeCurrency(
+        db,
+        body.countryCode,
+        body.currency,
+      );
+      const [created] = await db
+        .insert(employees)
+        .values({ ...body, currency })
+        .returning();
       res.status(201).json({ employee: created });
     }),
   );
@@ -202,9 +247,25 @@ export function createAdminRouter(db: Database): Router {
       const id = parseUuid(req.params.id ?? "", "employee");
       const body = updateEmployeeSchema.parse(req.body);
 
+      let currency: string | undefined;
+      if (body.countryCode !== undefined || body.currency !== undefined) {
+        const [existing] = await db
+          .select({ countryCode: employees.countryCode })
+          .from(employees)
+          .where(eq(employees.id, id));
+        if (!existing) {
+          throw new AppError(404, "NOT_FOUND", "Employee not found");
+        }
+        currency = await resolveEmployeeCurrency(
+          db,
+          body.countryCode ?? existing.countryCode,
+          body.currency,
+        );
+      }
+
       const [updated] = await db
         .update(employees)
-        .set(body)
+        .set({ ...body, ...(currency !== undefined ? { currency } : {}) })
         .where(eq(employees.id, id))
         .returning();
 
