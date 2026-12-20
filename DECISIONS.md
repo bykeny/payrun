@@ -8,14 +8,14 @@
 
 ## 2. Separation of Duties on `Approved → Paid`
 - **Problem**: Allowing the same user who approved a payroll run to also mark it as paid creates a single-person fraud/error risk in financial workflows.
-- **Options considered**: Allow any `ops` or `admin` user unconditionally, or forbid the user recorded as `approved_by` on the run from executing `markAsPaid`.
-- **Choice**: Permit `ops` or `admin` to mark an `approved` run as `paid`, while explicitly rejecting (`403 Forbidden`) if `actor.id === run.approved_by`.
-- **Trade-off**: Requires at least two distinct seeded users (`client_approver` and `ops`/`admin`) to complete a full lifecycle in demos, which accurately reflects real EOR controls.
+- **Options considered**: Rely on roles alone, or also record `approved_by` and forbid that user from paying.
+- **Choice**: Both. The role split is what enforces it today: only a `client_approver` can approve and only `ops` or `admin` can pay, and a user has exactly one role, so no single account can do both. On top of that, the pay check rejects (`403 APPROVER_CANNOT_PAY`) a user whose id is the run's `approved_by`. Through the API that check cannot currently trigger; it is a defensive rule that keeps the guarantee if roles are ever widened (for example, letting Ops approve on a client's behalf). Its integration test sets `approved_by` directly in the database to exercise it.
+- **Trade-off**: A full lifecycle needs two different users, which matches real EOR controls.
 
 ## 3. Optimistic Concurrency via `version` Column
 - **Problem**: Two approvers (or an approver and an ops user) viewing the same run could act on stale state and overwrite each other's decision.
 - **Options considered**: Pessimistic row locking across HTTP requests (fragile), last-write-wins (unsafe), or optimistic locking with an integer `version` column.
-- **Choice**: Require clients to send the current `version` on `approve` and `reject`, updating `WHERE id = $1 AND version = $2` and incrementing `version` atomically; a 0-row update returns `409 Conflict`.
+- **Choice**: Every write to a run carries the `version` the client last saw: every status change, and adding, editing or deleting a line and CSV import (a missing `version` is a `400`). The server updates `WHERE id = $1 AND version = $2` and increments `version` in the same statement; a 0-row update returns `409 STALE_VERSION`.
 - **Trade-off**: Callers must pass `version` and refresh on conflict, which is minimal complexity for strong concurrency safety without holding DB locks.
 
 ## 4. Idempotency Key on `Mark as Paid`
@@ -31,16 +31,17 @@
 - **Trade-off**: Ops must re-upload the full corrected CSV on errors, which avoids partial state and matches how monthly payroll sheets are typically exported.
 
 ## 6. Append-Only Audit Log Design
-- **Problem**: Payroll operations need a tamper-evident history of who changed what, when, and what the state was before and after.
-- **Options considered**: Application text logs, overwriting a `last_updated_by` column, or an append-only `audit_logs` table written inside the same transaction as each mutation.
-- **Choice**: Insert an immutable `audit_logs` row (`actor_id`, `action`, `before_state` JSONB, `after_state` JSONB, `comment`, `created_at`) within the same database transaction as every run/line change.
-- **Trade-off**: Slightly larger write transactions and storage growth over time, in exchange for a guaranteed, queryable timeline that never drifts from actual DB state.
+- **Problem**: Payroll operations need a history of who changed what, when, and what the state was before and after.
+- **Options considered**: Application text logs, overwriting a `last_updated_by` column, or an `audit_logs` table written inside the same transaction as each mutation.
+- **Choice**: Insert an `audit_logs` row (`actor_id`, `action`, `before_state` JSONB, `after_state` JSONB, `comment`, `created_at`) within the same database transaction as every run/line change, so the history can never disagree with the data.
+- **What it is not**: The log is append-only *by convention*: the application only inserts into it, but the database does not prevent an `UPDATE` or `DELETE`, and audit rows are deleted with their run (`ON DELETE CASCADE`, used by the demo reset). It is not tamper-evident. A production version would add a trigger that rejects `UPDATE`/`DELETE` on `audit_logs`, a database role for the app without those privileges, no cascade from runs, and optionally a hash chain over rows to detect edits.
+- **Trade-off**: Slightly larger write transactions and storage growth over time, in exchange for a queryable timeline that never drifts from actual DB state.
 
 ## 7. Integer Minor Units & Snapshotted Period/Pay Dates
 - **Problem**: Floating-point currency math introduces rounding drift, and changing a client's `pay_day` later should not retroactively alter historical payroll runs.
 - **Options considered**: `NUMERIC`/`DECIMAL` strings or float math, and computing `pay_date` dynamically on read vs. snapshotting it on creation.
-- **Choice**: Store all monetary amounts as integer minor units (`BIGINT` cents), store `period_month` as a `DATE` normalized to the first of the month (e.g. `2026-12-01`), and compute and snapshot `pay_date` from the client's `pay_day` when the run is created.
-- **Trade-off**: Formatting and minor-unit conversion are required at API/UI boundaries, but arithmetic stays exact and historical runs remain immune to future client config edits.
+- **Choice**: Store all monetary amounts as integer minor units (`BIGINT` cents), capped at 1,000,000,000.00 per amount so sums stay exact in JavaScript numbers. Only currencies with exactly two decimal places are accepted (JPY or KWD would need a per-currency exponent), and an employee is always paid in the currency of their country. Also store `period_month` as a `DATE` normalized to the first of the month (e.g. `2026-12-01`), and compute and snapshot `pay_date` from the client's `pay_day` when the run is created.
+- **Trade-off**: Formatting and minor-unit conversion are required at API/UI boundaries. Typed amounts are converted with `Math.round(value * 100)` after a regex allows at most two decimals; that is exact for every amount under the cap, though integer-only parsing (`whole * 100 + fraction`) would avoid floats entirely. Arithmetic on stored amounts stays exact and historical runs remain immune to future client config edits.
 
 ## 8. Demo-Only Email Login (JWT in `httpOnly` Cookie)
 - **Problem**: Portfolio reviewers need to switch quickly between Admin, Ops, and Client Approver roles without registering passwords or setting up an external IdP.

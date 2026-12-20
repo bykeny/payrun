@@ -5,7 +5,7 @@ I built PayRun with an AI coding agent, working milestone by milestone. For each
 ## What I changed or rejected
 
 - **Idempotency key scope:** the agent made the key a global primary key. I changed it to `(payroll_run_id, key)` and added a request hash, so a reused key with a different request returns `422`.
-- **Separation of duties:** the plan let any Ops or Admin user mark a run paid. I added the rule that the approver of a run can never pay it.
+- **Separation of duties:** I made sure approve and pay belong to different roles, and added a defensive check that the approver of a run can't pay it in case roles are ever widened.
 - **Dates:** the plan stored the period as a `YYYY-MM` string. I changed it to a `DATE` and made `pay_date` a snapshot taken when the run is created, so later client changes don't rewrite history.
 - **CSV import:** I chose replace-all in one transaction with a single audit entry, instead of updating rows one by one.
 - **Demo login:** I required the email-only login to be clearly labelled as demo-only.

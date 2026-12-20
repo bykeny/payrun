@@ -113,7 +113,7 @@ export function AppShell({
 
         <div className="border-t border-border p-4 text-xs text-ink-subtle">
           <div>Illustrative tax rates</div>
-          <div className="mt-0.5 num text-ink-muted">v1 · Local demo</div>
+          <div className="mt-0.5 num text-ink-muted">v1 · Demo data</div>
         </div>
       </aside>
 

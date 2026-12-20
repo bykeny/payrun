@@ -118,9 +118,13 @@ export function AuditTimeline({
         ) : (
           <ol className="divide-y divide-border">
             {ordered.map((entry) => {
+              // The decision comment is already shown above as the entry's
+              // comment; repeating it as a diff row only adds noise.
               const diffs = computeAuditDiff(
                 entry.beforeState,
                 entry.afterState,
+              ).filter(
+                (diff) => !(entry.comment && diff.field === "decision comment"),
               );
               const subject = getAuditSubject(
                 entry.beforeState,
@@ -173,8 +177,8 @@ export function AuditTimeline({
                               key={diff.field}
                               className="flex items-baseline justify-between gap-2 text-ink-muted"
                             >
-                              <span className="truncate">{diff.field}</span>
-                              <span className="num shrink-0 text-right">
+                              <span className="shrink-0">{diff.field}</span>
+                              <span className="num min-w-0 text-right break-words">
                                 <span className="text-ink-subtle">
                                   {diff.before}
                                 </span>
