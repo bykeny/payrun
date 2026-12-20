@@ -20,6 +20,12 @@ const envSchema = z.object({
     .default("postgres://payrun:payrun@localhost:5433/payrun_test"),
   JWT_SECRET: z.string().optional(),
   CORS_ORIGIN: z.string().min(1).default("http://localhost:5173"),
+  // Public demo only: wipe and reseed the database on every boot, so each
+  // (cold) start shows the same clean demo data.
+  DEMO_RESET_ON_BOOT: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
 });
 
 export interface AppConfig {
@@ -29,6 +35,7 @@ export interface AppConfig {
   TEST_DATABASE_URL: string;
   JWT_SECRET: string;
   CORS_ORIGIN: string;
+  DEMO_RESET_ON_BOOT: boolean;
 }
 
 export function parseConfig(env: NodeJS.ProcessEnv): AppConfig {

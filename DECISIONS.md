@@ -52,3 +52,16 @@
 - **Problem**: An operations tool needs dense, readable data and obvious status, without decorative noise.
 - **Choice**: Custom Tailwind theme tokens: warm-gray neutrals, one teal accent used only for primary actions and focus, one colour per run status, monospace tabular numbers for money and dates, small radius, Lucide icons only. Tokens live in `apps/web/src/index.css`.
 - **Trade-off**: New components must follow the same rules, but the interface stays calm and consistent.
+
+## 10. Public Demo Reset
+- **Problem**: The live demo is public and passwordless, so any visitor can pay the seeded runs or add clients, and the next visitor sees what they left behind.
+- **Options considered**: A scheduled job (not available on the free hosting plan), a reset on every boot, or an admin action.
+- **Choice**: Both of the cheap ones. With `DEMO_RESET_ON_BOOT=true`, `start:prod` wipes and reseeds the database before the server starts; on a free Render service that sleeps when idle, that means every cold start shows clean data. Admins also get a **Reset demo data** button (`POST /api/admin/demo-reset`). Both run `TRUNCATE` and the seed in one transaction, and the demo users have fixed ids, so a login cookie stays valid across a reset.
+- **Trade-off**: Any admin can wipe data that another visitor is using at that moment. That is acceptable for a demo and the flag is off by default; a real deployment would not have it.
+
+## 11. Known `npm audit` Findings
+- **Problem**: `npm audit` reports findings that a reviewer will see.
+- **Choice**: `vitest` and `drizzle-orm`/`drizzle-kit` are upgraded to fixed releases. Two findings remain on purpose:
+  - **zod < 4.6.6 (high, GHSA-mrhx-c7xc-m3w5).** The advisory is memory exhaustion when validating oversized *collections* (arrays, sets, records) with size constraints. No request schema in this API validates a collection: every body is a flat object of strings, numbers and booleans, and CSV arrives as one string parsed by our own code. `express.json` also caps bodies at 1 MB. So the vulnerable code path is not reachable. The fix is zod 4, a major upgrade with API changes across every schema; it is worth doing, but separately from a security patch that changes nothing in practice.
+  - **esbuild ≤ 0.24.2 via `drizzle-kit` (moderate, dev only).** Every current `drizzle-kit` release still depends on it through `@esbuild-kit/*`. It affects the esbuild *dev server*, which this project never starts, and `drizzle-kit` is only used to generate migrations.
+- **Trade-off**: `npm audit` is not empty, but each remaining finding is documented with why it does not apply.

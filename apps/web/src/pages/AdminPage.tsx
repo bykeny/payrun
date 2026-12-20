@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, RotateCcw } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { Modal } from "../components/Modal";
 import { TableSkeleton } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { api, ApiError, type User } from "../lib/api";
@@ -13,6 +14,8 @@ export function AdminPage({ user }: { user: User }) {
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
   const [tab, setTab] = useState<AdminTab>("clients");
+  const [confirmReset, setConfirmReset] = useState(false);
+  const navigate = useNavigate();
 
   // Client form state
   const [clientName, setClientName] = useState("");
@@ -48,6 +51,24 @@ export function AdminPage({ user }: { user: User }) {
     queryKey: ["employees"],
     queryFn: () => api.getEmployees(),
     enabled: user.role === "admin",
+  });
+
+  const resetDemoMutation = useMutation({
+    mutationFn: api.resetDemoData,
+    onSuccess: async () => {
+      setConfirmReset(false);
+      // Every cached list and run is now stale.
+      await queryClient.invalidateQueries();
+      pushToast("Demo data reset to the seeded state");
+      navigate("/");
+    },
+    onError: (err) => {
+      setConfirmReset(false);
+      pushToast(
+        err instanceof ApiError ? err.message : "Failed to reset demo data",
+        "error",
+      );
+    },
   });
 
   const createClientMutation = useMutation({
@@ -191,14 +212,58 @@ export function AdminPage({ user }: { user: User }) {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold leading-7 tracking-tight text-ink">
-          Admin
-        </h1>
-        <p className="mt-1 text-xs text-ink-muted">
-          Manage client companies, employees, and supported payroll countries.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold leading-7 tracking-tight text-ink">
+            Admin
+          </h1>
+          <p className="mt-1 text-xs text-ink-muted">
+            Manage client companies, employees, and supported payroll countries.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setConfirmReset(true)}
+          className="inline-flex h-8 items-center gap-1.5 rounded-[4px] border border-border bg-surface px-3 text-xs font-medium text-ink-muted hover:border-border-strong hover:text-ink"
+        >
+          <RotateCcw size={16} strokeWidth={1.75} />
+          <span>Reset demo data</span>
+        </button>
       </div>
+
+      {confirmReset && (
+        <Modal
+          title="Reset demo data?"
+          titleId="reset-demo-title"
+          onClose={() => setConfirmReset(false)}
+        >
+          <div className="space-y-4 p-4">
+            <p className="text-sm text-ink-muted">
+              This deletes every client, employee, country and payroll run,
+              including their audit history, and restores the original demo
+              data. It affects everyone using this demo.
+            </p>
+            <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                data-autofocus
+                className="h-8 rounded-[4px] border border-border bg-surface px-3 text-xs font-medium text-ink-muted hover:border-border-strong hover:text-ink"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={resetDemoMutation.isPending}
+                onClick={() => resetDemoMutation.mutate()}
+                className="h-8 rounded-[4px] bg-danger px-3 text-xs font-medium text-white hover:opacity-90 disabled:opacity-60"
+              >
+                {resetDemoMutation.isPending ? "Resetting…" : "Reset demo data"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       <div
         role="tablist"

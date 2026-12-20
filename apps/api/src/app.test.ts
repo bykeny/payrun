@@ -11,6 +11,17 @@ describe("GET /api/health", () => {
     expect(res.body).toEqual({ status: "ok", service: "payrun-api" });
   });
 
+  it("sends security headers and hides the framework", async () => {
+    const app = createApp();
+    const res = await request(app).get("/api/health");
+
+    expect(res.headers["x-powered-by"]).toBeUndefined();
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    const csp = res.headers["content-security-policy"] ?? "";
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+  });
+
   it("returns structured 404 json for unknown routes", async () => {
     const app = createApp();
     const res = await request(app).get("/api/does-not-exist");

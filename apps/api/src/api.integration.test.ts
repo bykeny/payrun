@@ -357,6 +357,56 @@ describe("PayRun API integration (PostgreSQL)", () => {
     });
   });
 
+  describe("demo reset (POST /api/admin/demo-reset)", () => {
+    it("is admin-only, restores the seeded data, and keeps the admin logged in", async () => {
+      const admin = await loginAs("admin@payrun.demo");
+      const ops = await loginAs("ops@payrun.demo");
+      const approver = await loginAs("approver.acme@payrun.demo");
+
+      const seededRuns = (await ops.get("/api/runs")).body.runs;
+      const { clients } = (await admin.get("/api/clients")).body;
+      await ops
+        .post("/api/runs")
+        .send({ clientId: clients[0].id, periodMonth: "2027-05" });
+      await admin
+        .post("/api/clients")
+        .send({ name: "Visitor Co", countryCode: "EE", payDay: 5 });
+      expect((await ops.get("/api/runs")).body.runs).toHaveLength(
+        seededRuns.length + 1,
+      );
+
+      for (const agent of [ops, approver]) {
+        const denied = await agent.post("/api/admin/demo-reset");
+        expect(denied.status).toBe(403);
+        expect(denied.body.error.code).toBe("FORBIDDEN_ROLE");
+      }
+
+      const reset = await admin.post("/api/admin/demo-reset");
+      expect(reset.status).toBe(200);
+      expect(reset.body.summary).toEqual({
+        countries: 4,
+        clients: 2,
+        users: 4,
+        employees: 8,
+        runsCreated: 3,
+      });
+
+      // Same seeded runs (by client, month and status), visitor data gone.
+      const pick = (runs: Array<{ clientName: string; periodMonth: string; status: string }>) =>
+        runs.map((r) => `${r.clientName}|${r.periodMonth}|${r.status}`).sort();
+      const afterRuns = await admin.get("/api/runs");
+      expect(afterRuns.status).toBe(200);
+      expect(pick(afterRuns.body.runs)).toEqual(pick(seededRuns));
+      const afterClients = (await admin.get("/api/clients")).body.clients;
+      expect(afterClients.map((c: { name: string }) => c.name)).not.toContain(
+        "Visitor Co",
+      );
+
+      // Fixed demo user ids: existing sessions of other users keep working.
+      expect((await ops.get("/api/auth/me")).status).toBe(200);
+    });
+  });
+
   describe("runs list filtering", () => {
     it("filters runs by periodMonth and rejects invalid month input with 400", async () => {
       const ops = await loginAs("ops@payrun.demo");

@@ -1,6 +1,9 @@
 {
   "name": "payrun",
   "private": true,
+  "engines": {
+    "node": ">=22.12"
+  },
   "workspaces": [
     "apps/api",
     "apps/web"

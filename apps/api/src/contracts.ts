@@ -186,6 +186,16 @@ export interface TransitionRequest {
 // Responses
 // ---------------------------------------------------------------------------
 
+export interface DemoResetResponse {
+  summary: {
+    countries: number;
+    clients: number;
+    users: number;
+    employees: number;
+    runsCreated: number;
+  };
+}
+
 export interface UserResponse {
   user: User;
 }

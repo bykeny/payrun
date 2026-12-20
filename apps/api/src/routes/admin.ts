@@ -1,10 +1,19 @@
 import { and, asc, eq, type SQL } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
+import type { DemoResetResponse } from "../contracts";
 import type { Database } from "../db";
-import { clients, countries, employees } from "../db/schema";
+import { clients, countries, employees, users } from "../db/schema";
+import { resetDemoData } from "../db/seed";
 import { isSupportedCurrency, MAX_AMOUNT_CENTS } from "../domain/countryRules";
-import { clientScopeOf, requireAuth, requireRole } from "../http/auth";
+import {
+  AUTH_COOKIE_NAME,
+  authCookieOptions,
+  clientScopeOf,
+  requireAuth,
+  requireRole,
+  signAuthToken,
+} from "../http/auth";
 import { AppError, asyncHandler } from "../http/errors";
 
 const uuidSchema = z.string().uuid();
@@ -274,6 +283,37 @@ export function createAdminRouter(db: Database): Router {
       }
 
       res.json({ employee: updated });
+    }),
+  );
+
+  // Public demo: puts the seeded demo data back (admin only). Everything a
+  // visitor created or changed is deleted.
+  router.post(
+    "/admin/demo-reset",
+    auth,
+    requireRole("admin"),
+    asyncHandler(async (req, res) => {
+      const actor = req.user!;
+      const summary = await resetDemoData(db);
+      console.log(`Demo data reset by ${actor.email}:`, summary);
+
+      // Users are recreated, so refresh the caller's session cookie from the
+      // reseeded row with the same email.
+      const [freshUser] = await db
+        .select({
+          id: users.id,
+          email: users.email,
+          name: users.name,
+          role: users.role,
+          clientId: users.clientId,
+        })
+        .from(users)
+        .where(eq(users.email, actor.email));
+      if (freshUser) {
+        res.cookie(AUTH_COOKIE_NAME, signAuthToken(freshUser), authCookieOptions());
+      }
+
+      res.json({ summary } satisfies DemoResetResponse);
     }),
   );
 

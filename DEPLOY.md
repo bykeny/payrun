@@ -18,7 +18,7 @@ The live demo runs as one Render web service (API + built web app) with a Postgr
 
 `--include=dev` is needed because `NODE_ENV=production` otherwise makes `npm ci` skip TypeScript and Vite.
 
-`start:prod` applies migrations, runs the seed (safe to repeat), then starts the server.
+`start:prod` applies migrations, runs the seed (safe to repeat; with `DEMO_RESET_ON_BOOT=true` it resets the demo data instead), then starts the server.
 
 Environment variables:
 
@@ -29,6 +29,7 @@ Environment variables:
 | `JWT_SECRET` | a long random value (the server refuses to start without one in production) |
 | `CORS_ORIGIN` | the service URL, e.g. `https://payrun.onrender.com` |
 | `NODE_VERSION` | `22` |
+| `DEMO_RESET_ON_BOOT` | `true` for the public demo: every start (including a cold start after the free service sleeps) wipes and reseeds the database. Leave unset anywhere else. |
 
 ## Check after deploy
 

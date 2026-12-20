@@ -1,9 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   calculateEmployerCostCents,
   computePayDate,
   normalizePeriodMonth,
 } from "../domain/countryRules";
+import { config } from "../config";
 import { createDb, type Database } from "./index";
 import {
   auditLogs,
@@ -30,7 +31,34 @@ const SEED_COUNTRIES = [
   { code: "US", name: "United States", currency: "USD" },
 ] as const;
 
-export async function seedDatabase(db: Database): Promise<SeedSummary> {
+/** Accepts the database or a transaction. */
+type SeedExecutor = Pick<Database, "select" | "insert">;
+
+/**
+ * Fixed ids for the demo users. They keep a login cookie valid across a demo
+ * reset, because the JWT carries the user id.
+ */
+const DEMO_USER_IDS = {
+  admin: "00000000-0000-4000-8000-000000000001",
+  ops: "00000000-0000-4000-8000-000000000002",
+  approverAcme: "00000000-0000-4000-8000-000000000003",
+  approverGlobex: "00000000-0000-4000-8000-000000000004",
+} as const;
+
+/**
+ * Wipes every table and reseeds the demo data, in one transaction: a failure
+ * leaves the previous data untouched.
+ */
+export async function resetDemoData(db: Database): Promise<SeedSummary> {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`TRUNCATE TABLE idempotency_keys, audit_logs, payroll_lines, payroll_runs, employees, users, clients, countries RESTART IDENTITY CASCADE`,
+    );
+    return seedDatabase(tx);
+  });
+}
+
+export async function seedDatabase(db: SeedExecutor): Promise<SeedSummary> {
   await db
     .insert(countries)
     .values([...SEED_COUNTRIES])
@@ -57,24 +85,28 @@ export async function seedDatabase(db: Database): Promise<SeedSummary> {
 
   const userDefs = [
     {
+      id: DEMO_USER_IDS.admin,
       email: "admin@payrun.demo",
       name: "Maya Lind",
       role: "admin" as const,
       clientId: null,
     },
     {
+      id: DEMO_USER_IDS.ops,
       email: "ops@payrun.demo",
       name: "Rasmus Tamm",
       role: "ops" as const,
       clientId: null,
     },
     {
+      id: DEMO_USER_IDS.approverAcme,
       email: "approver.acme@payrun.demo",
       name: "Katri Kask",
       role: "client_approver" as const,
       clientId: acme.id,
     },
     {
+      id: DEMO_USER_IDS.approverGlobex,
       email: "approver.globex@payrun.demo",
       name: "Wei Lin Tan",
       role: "client_approver" as const,
@@ -355,9 +387,10 @@ export async function seedDatabase(db: Database): Promise<SeedSummary> {
 
 if (require.main === module) {
   const { db, pool } = createDb();
-  seedDatabase(db)
+  const reset = config.DEMO_RESET_ON_BOOT;
+  (reset ? resetDemoData(db) : seedDatabase(db))
     .then((summary) => {
-      console.log("Seed complete:", summary);
+      console.log(reset ? "Demo data reset:" : "Seed complete:", summary);
     })
     .catch((err: unknown) => {
       console.error("Seed failed:", err);

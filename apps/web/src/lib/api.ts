@@ -7,6 +7,7 @@ import type {
   CsvImportResponse,
   DashboardResponse,
   DeleteLineResponse,
+  DemoResetResponse,
   DemoUsersResponse,
   Employee,
   ImportCsvRequest,
@@ -108,6 +109,9 @@ export const api = {
     }),
   logout: () => apiFetch<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   me: () => apiFetch<UserResponse>("/api/auth/me"),
+
+  resetDemoData: () =>
+    apiFetch<DemoResetResponse>("/api/admin/demo-reset", { method: "POST" }),
 
   getDashboard: () => apiFetch<DashboardResponse>("/api/dashboard"),
 

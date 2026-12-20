@@ -3,6 +3,7 @@ import path from "node:path";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
+import helmet from "helmet";
 import { config } from "./config";
 import { db as defaultDb, type Database } from "./db";
 import { errorMiddleware, sendError } from "./http/errors";
@@ -13,10 +14,32 @@ import { createRunsRouter } from "./routes/runs";
 
 export function createApp(database: Database = defaultDb) {
   const app = express();
+  app.disable("x-powered-by");
 
   if (config.NODE_ENV === "production") {
     app.set("trust proxy", 1);
   }
+
+  // Security headers. The CSP matches what the built web app loads: its own
+  // scripts and styles, plus Google Fonts (see apps/web/index.html).
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+          fontSrc: ["'self'", "https://fonts.gstatic.com"],
+          imgSrc: ["'self'", "data:"],
+          connectSrc: ["'self'"],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          formAction: ["'self'"],
+          frameAncestors: ["'none'"],
+        },
+      },
+    }),
+  );
 
   app.use(
     cors({
