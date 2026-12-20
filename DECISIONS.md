@@ -48,8 +48,7 @@
 - **Choice**: Provide a minimal email-only login endpoint for seeded demo users issuing a signed JWT in an `httpOnly` cookie, explicitly labeled **Demo Only** in the UI and README.
 - **Trade-off**: Not suitable for production authentication as-is, but keeps Auth simple, CSRF/XSS-conscious (`httpOnly`, `SameSite=Lax`), and effortless to test across roles.
 
-## 9. Web UI Design Tokens & Visual System
-- **Problem**: Internal operations tools need high information density, clear financial alignment, and obvious state visibility without decorative clutter or inconsistent colors.
-- **Options considered**: Off-the-shelf component library defaults (generic look, heavy bundle), or custom Tailwind v4 `@theme` tokens built on a warm-gray neutral base with a single accent.
-- **Choice**: Define semantic CSS tokens in `apps/web/src/index.css`: warm-gray base (`#F8F7F5` canvas, `#FFFFFF` surface, `#F3F2EE` subtle surface, `#E5E2DC` hairline border, `#1C1B18` ink, `#5C5850` muted ink), deep teal accent (`#0F5C58`, hover `#0B4946`) restricted to primary actions and `:focus-visible` rings, WCAG AA status badge pairs (`Draft` `#EFECE6/#44403C`, `Submitted` `#FEF3C7/#92400E`, `Approved` `#DBEAFE/#1E40AF`, `Rejected` `#FEE2E2/#991B1B`, `Paid` `#DCFCE7/#166534`), overdue highlight (`#FEF2F2/#991B1B`), typography (`Inter Tight` sans + `JetBrains Mono` tabular numbers on money/IDs/dates, scale `12/14/16/20/24`), 4px spacing grid, `4–6px` border radius cap, and `16px` Lucide icons only.
-- **Trade-off**: Requires deliberate discipline when adding new components (no decorative shadows, gradients, or extra accents), in exchange for a calm, legible interface tailored to payroll workflows.
+## 9. UI Visual System
+- **Problem**: An operations tool needs dense, readable data and obvious status, without decorative noise.
+- **Choice**: Custom Tailwind theme tokens: warm-gray neutrals, one teal accent used only for primary actions and focus, one colour per run status, monospace tabular numbers for money and dates, small radius, Lucide icons only. Tokens live in `apps/web/src/index.css`.
+- **Trade-off**: New components must follow the same rules, but the interface stays calm and consistent.
