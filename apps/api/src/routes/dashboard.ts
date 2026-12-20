@@ -1,5 +1,6 @@
 import { asc, eq } from "drizzle-orm";
 import { Router } from "express";
+import type { DashboardResponse } from "../contracts";
 import type { Database } from "../db";
 import { clients, payrollRuns } from "../db/schema";
 import type { PayrollRunStatus } from "../domain/stateMachine";
@@ -54,7 +55,7 @@ export function createDashboardRouter(db: Database): Router {
       res.json({
         countsByStatus,
         upcomingDeadlines,
-      });
+      } satisfies DashboardResponse);
     }),
   );
 

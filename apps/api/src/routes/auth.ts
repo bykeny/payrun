@@ -1,6 +1,7 @@
 import { asc, eq } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
+import type { DemoUsersResponse, UserResponse } from "../contracts";
 import type { Database } from "../db";
 import { clients, users } from "../db/schema";
 import {
@@ -34,7 +35,7 @@ export function createAuthRouter(db: Database): Router {
         .leftJoin(clients, eq(users.clientId, clients.id))
         .orderBy(asc(users.role), asc(users.email));
 
-      res.json({ demoOnly: true, users: rows });
+      res.json({ demoOnly: true, users: rows } satisfies DemoUsersResponse);
     }),
   );
 
@@ -64,7 +65,7 @@ export function createAuthRouter(db: Database): Router {
 
       const token = signAuthToken(user);
       res.cookie(AUTH_COOKIE_NAME, token, authCookieOptions());
-      res.json({ user });
+      res.json({ user } satisfies UserResponse);
     }),
   );
 
@@ -80,7 +81,7 @@ export function createAuthRouter(db: Database): Router {
   });
 
   router.get("/me", requireAuth(db), (req, res) => {
-    res.json({ user: req.user });
+    res.json({ user: req.user! } satisfies UserResponse);
   });
 
   return router;

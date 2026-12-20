@@ -176,6 +176,58 @@ describe("PayRun API integration (PostgreSQL)", () => {
     });
   });
 
+  describe("create run (POST /api/runs)", () => {
+    it("returns the run detail shape the web app renders: run, client, employee-joined lines, totals", async () => {
+      const ops = await loginAs("ops@payrun.demo");
+      const clientsRes = await ops.get("/api/clients");
+      const acme = clientsRes.body.clients.find(
+        (c: { name: string }) => c.name === "Acme Nordic OÜ",
+      );
+      expect(acme).toBeDefined();
+
+      const createRes = await ops
+        .post("/api/runs")
+        .send({ clientId: acme.id, periodMonth: "2027-03" });
+      expect(createRes.status).toBe(201);
+      expect(Object.keys(createRes.body).sort()).toEqual([
+        "client",
+        "lines",
+        "run",
+        "totalsByCurrency",
+      ]);
+      expect(createRes.body.client).toMatchObject({
+        id: acme.id,
+        name: "Acme Nordic OÜ",
+      });
+      expect(createRes.body.run).toMatchObject({
+        clientId: acme.id,
+        status: "draft",
+        version: 1,
+      });
+      expect(createRes.body.lines.length).toBeGreaterThan(0);
+      for (const line of createRes.body.lines) {
+        expect(line).toEqual({
+          id: expect.any(String),
+          payrollRunId: createRes.body.run.id,
+          employeeId: expect.any(String),
+          employeeName: expect.any(String),
+          employeeEmail: expect.any(String),
+          countryCode: expect.any(String),
+          currency: expect.any(String),
+          grossCents: expect.any(Number),
+          employerCostCents: expect.any(Number),
+          notes: null,
+          updatedAt: expect.any(String),
+        });
+      }
+
+      // The create response must be interchangeable with a fresh GET.
+      const getRes = await ops.get(`/api/runs/${createRes.body.run.id}`);
+      expect(getRes.status).toBe(200);
+      expect(createRes.body).toEqual(getRes.body);
+    });
+  });
+
   describe("every allowed transition through the API & audit trail", () => {
     it("runs full lifecycle draft -> submitted -> rejected -> draft -> submitted -> approved -> paid (by ops)", async () => {
       const admin = await loginAs("admin@payrun.demo");

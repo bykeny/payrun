@@ -15,6 +15,7 @@ import {
 import { useRef, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { AuditTimeline } from "../components/AuditTimeline";
+import { Modal } from "../components/Modal";
 import { Skeleton, TableSkeleton } from "../components/Skeleton";
 import { StatusBadge } from "../components/StatusBadge";
 import { useToast } from "../components/Toast";
@@ -27,13 +28,26 @@ import {
 } from "../lib/api";
 import {
   centsToMajorString,
-  formatAuditAction,
   formatMoney,
   formatPeriod,
   parseMajorToCents,
 } from "../lib/format";
 
 type DecisionMode = "approve" | "reject" | null;
+
+type TransitionParams = {
+  action: "submit" | "approve" | "reject" | "reopen" | "pay";
+  version: number;
+  comment?: string;
+};
+
+const TRANSITION_PAST_TENSE: Record<TransitionParams["action"], string> = {
+  submit: "submitted for approval",
+  approve: "approved",
+  reject: "rejected",
+  reopen: "reopened as draft",
+  pay: "marked as paid",
+};
 
 export function RunDetailPage({ user }: { user: User }) {
   const { id = "" } = useParams();
@@ -59,6 +73,9 @@ export function RunDetailPage({ user }: { user: User }) {
   const [csvErrors, setCsvErrors] = useState<CsvRowError[]>([]);
   const [csvErrorSummary, setCsvErrorSummary] = useState<string | null>(null);
   const payAttemptRef = useRef<{ token: string; key: string } | null>(null);
+  // Set synchronously on click so a double-click cannot fire two transitions
+  // before React re-renders the disabled button.
+  const transitionInFlightRef = useRef(false);
 
   function getPayIdempotencyKey(runId: string, version: number): string {
     const token = `${runId}:${version}`;
@@ -115,11 +132,7 @@ export function RunDetailPage({ user }: { user: User }) {
   }
 
   const transitionMutation = useMutation({
-    mutationFn: async (params: {
-      action: "submit" | "approve" | "reject" | "reopen" | "pay";
-      version: number;
-      comment?: string;
-    }) => {
+    mutationFn: async (params: TransitionParams) => {
       switch (params.action) {
         case "submit":
           return api.submitRun(id, params.version);
@@ -145,20 +158,31 @@ export function RunDetailPage({ user }: { user: User }) {
       setDecisionComment("");
       setDecisionError(null);
       await refreshRun();
-      pushToast(`Run ${formatAuditAction(`run_${vars.action === "submit" ? "submitted" : vars.action === "approve" ? "approved" : vars.action === "reject" ? "rejected" : vars.action === "reopen" ? "reopened" : "paid"}`).toLowerCase()}`);
+      pushToast(`Run ${TRANSITION_PAST_TENSE[vars.action]}`);
     },
     onError: (err, vars) => {
-      if (
-        vars.action === "reject" &&
-        err instanceof ApiError &&
-        err.status === 400
-      ) {
-        setDecisionError(err.message);
+      // Approve/reject run inside the modal: keep the modal open and show the
+      // error there (a toast would sit behind the modal backdrop). A 409 still
+      // closes it and shows the "changed by someone else" banner.
+      const inModal = vars.action === "approve" || vars.action === "reject";
+      if (inModal && !(err instanceof ApiError && err.status === 409)) {
+        setDecisionError(
+          err instanceof ApiError ? err.message : "Could not save decision",
+        );
         return;
       }
       handleMutationError(err, "Transition failed");
     },
+    onSettled: () => {
+      transitionInFlightRef.current = false;
+    },
   });
+
+  function runTransition(params: TransitionParams) {
+    if (transitionInFlightRef.current) return;
+    transitionInFlightRef.current = true;
+    transitionMutation.mutate(params);
+  }
 
   const updateLineMutation = useMutation({
     mutationFn: (params: {
@@ -290,7 +314,7 @@ export function RunDetailPage({ user }: { user: User }) {
       return;
     }
     setDecisionError(null);
-    transitionMutation.mutate({
+    runTransition({
       action: decisionMode,
       version: runQuery.data.run.version,
       comment: trimmed || undefined,
@@ -326,8 +350,10 @@ export function RunDetailPage({ user }: { user: User }) {
   }
 
   if (runQuery.isError || !runQuery.data) {
+    // A malformed id (400 INVALID_ID) is just as "not found" as a missing run.
     const isNotFound =
-      runQuery.error instanceof ApiError && runQuery.error.status === 404;
+      runQuery.error instanceof ApiError &&
+      (runQuery.error.status === 404 || runQuery.error.code === "INVALID_ID");
     return (
       <div className="mx-auto max-w-3xl space-y-4">
         <Link
@@ -446,7 +472,7 @@ export function RunDetailPage({ user }: { user: User }) {
                 type="button"
                 disabled={transitionMutation.isPending}
                 onClick={() =>
-                  transitionMutation.mutate({
+                  runTransition({
                     action: "submit",
                     version: run.version,
                   })
@@ -497,7 +523,7 @@ export function RunDetailPage({ user }: { user: User }) {
                 type="button"
                 disabled={transitionMutation.isPending}
                 onClick={() =>
-                  transitionMutation.mutate({
+                  runTransition({
                     action: "reopen",
                     version: run.version,
                   })
@@ -513,7 +539,7 @@ export function RunDetailPage({ user }: { user: User }) {
                 type="button"
                 disabled={transitionMutation.isPending}
                 onClick={() =>
-                  transitionMutation.mutate({
+                  runTransition({
                     action: "pay",
                     version: run.version,
                   })
@@ -1041,99 +1067,82 @@ export function RunDetailPage({ user }: { user: User }) {
       </div>
 
       {decisionMode && (
-        <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-ink/30 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="decision-modal-title"
+        <Modal
+          title={
+            decisionMode === "approve"
+              ? "Approve payroll run"
+              : "Reject payroll run"
+          }
+          titleId="decision-modal-title"
+          onClose={() => setDecisionMode(null)}
         >
-          <div className="w-full max-w-md rounded-[6px] border border-border bg-surface">
-            <div className="flex items-center justify-between border-b border-border px-4 py-3">
-              <h2
-                id="decision-modal-title"
-                className="text-base font-semibold text-ink"
+          <form onSubmit={handleDecisionSubmit} className="space-y-4 p-4">
+            <p className="text-xs text-ink-muted">
+              {client.name} ·{" "}
+              <span className="num">{formatPeriod(run.periodMonth)}</span> ·{" "}
+              <span className="num">v{run.version}</span>
+            </p>
+
+            <div>
+              <label
+                htmlFor="decision-comment"
+                className="mb-1 block text-xs font-medium text-ink-muted"
               >
-                {decisionMode === "approve"
-                  ? "Approve payroll run"
-                  : "Reject payroll run"}
-              </h2>
+                Comment{" "}
+                {decisionMode === "reject" ? (
+                  <span className="text-danger">(required)</span>
+                ) : (
+                  <span className="text-ink-subtle">(optional)</span>
+                )}
+              </label>
+              <textarea
+                id="decision-comment"
+                rows={3}
+                value={decisionComment}
+                onChange={(e) => setDecisionComment(e.target.value)}
+                placeholder={
+                  decisionMode === "reject"
+                    ? "Explain what needs to be fixed before resubmission."
+                    : "Optional approval note."
+                }
+                className="w-full rounded-[4px] border border-border bg-surface px-3 py-2 text-sm text-ink"
+                required={decisionMode === "reject"}
+                data-autofocus
+              />
+            </div>
+
+            {decisionError && (
+              <div className="rounded-[4px] border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger">
+                {decisionError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
               <button
                 type="button"
                 onClick={() => setDecisionMode(null)}
-                aria-label="Close modal"
-                className="rounded-[4px] p-1 text-ink-subtle hover:bg-surface-subtle hover:text-ink"
+                className="h-8 rounded-[4px] border border-border bg-surface px-3 text-xs font-medium text-ink-muted hover:border-border-strong hover:text-ink"
               >
-                <X size={16} strokeWidth={1.75} />
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={transitionMutation.isPending}
+                className={`h-8 rounded-[4px] px-3 text-xs font-medium text-white disabled:opacity-60 ${
+                  decisionMode === "reject"
+                    ? "bg-danger hover:opacity-90"
+                    : "bg-accent hover:bg-accent-hover"
+                }`}
+              >
+                {transitionMutation.isPending
+                  ? "Saving…"
+                  : decisionMode === "reject"
+                    ? "Confirm rejection"
+                    : "Confirm approval"}
               </button>
             </div>
-
-            <form onSubmit={handleDecisionSubmit} className="space-y-4 p-4">
-              <p className="text-xs text-ink-muted">
-                {client.name} ·{" "}
-                <span className="num">{formatPeriod(run.periodMonth)}</span> ·{" "}
-                <span className="num">v{run.version}</span>
-              </p>
-
-              <div>
-                <label
-                  htmlFor="decision-comment"
-                  className="mb-1 block text-xs font-medium text-ink-muted"
-                >
-                  Comment{" "}
-                  {decisionMode === "reject" ? (
-                    <span className="text-danger">(required)</span>
-                  ) : (
-                    <span className="text-ink-subtle">(optional)</span>
-                  )}
-                </label>
-                <textarea
-                  id="decision-comment"
-                  rows={3}
-                  value={decisionComment}
-                  onChange={(e) => setDecisionComment(e.target.value)}
-                  placeholder={
-                    decisionMode === "reject"
-                      ? "Explain what needs to be fixed before resubmission."
-                      : "Optional approval note."
-                  }
-                  className="w-full rounded-[4px] border border-border bg-surface px-3 py-2 text-sm text-ink"
-                  required={decisionMode === "reject"}
-                />
-              </div>
-
-              {decisionError && (
-                <div className="rounded-[4px] border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger">
-                  {decisionError}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
-                <button
-                  type="button"
-                  onClick={() => setDecisionMode(null)}
-                  className="h-8 rounded-[4px] border border-border bg-surface px-3 text-xs font-medium text-ink-muted hover:border-border-strong hover:text-ink"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={transitionMutation.isPending}
-                  className={`h-8 rounded-[4px] px-3 text-xs font-medium text-white disabled:opacity-60 ${
-                    decisionMode === "reject"
-                      ? "bg-danger hover:opacity-90"
-                      : "bg-accent hover:bg-accent-hover"
-                  }`}
-                >
-                  {transitionMutation.isPending
-                    ? "Saving…"
-                    : decisionMode === "reject"
-                      ? "Confirm rejection"
-                      : "Confirm approval"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+          </form>
+        </Modal>
       )}
     </div>
   );

@@ -1,145 +1,42 @@
-export type UserRole = "admin" | "ops" | "client_approver";
+import type {
+  AuditResponse,
+  Client,
+  Country,
+  CreateRunRequest,
+  CsvImportResponse,
+  DashboardResponse,
+  DeleteLineResponse,
+  DemoUsersResponse,
+  Employee,
+  LineResponse,
+  PayrollRunDetail,
+  RunListResponse,
+  RunResponse,
+  UserResponse,
+} from "@payrun/contracts";
 
-export type PayrollRunStatus =
-  | "draft"
-  | "submitted"
-  | "approved"
-  | "rejected"
-  | "paid";
-
-export interface User {
-  id: string;
-  email: string;
-  name: string;
-  role: UserRole;
-  clientId: string | null;
-}
-
-export interface DemoUser extends User {
-  clientName: string | null;
-}
-
-export interface Country {
-  code: string;
-  name: string;
-  currency: string;
-  createdAt: string;
-}
-
-export interface Client {
-  id: string;
-  name: string;
-  countryCode: string;
-  payDay: number;
-  createdAt: string;
-}
-
-export interface Employee {
-  id: string;
-  clientId: string;
-  name: string;
-  email: string;
-  countryCode: string;
-  currency: string;
-  monthlyGrossCents: number;
-  active: boolean;
-  createdAt: string;
-}
-
-export interface CurrencyTotal {
-  currency: string;
-  grossCents: number;
-  employerCostCents: number;
-  totalCents: number;
-  lineCount: number;
-}
-
-export interface PayrollRun {
-  id: string;
-  clientId: string;
-  periodMonth: string;
-  status: PayrollRunStatus;
-  version: number;
-  payDate: string;
-  decisionComment: string | null;
-  approvedBy: string | null;
-  approvedAt: string | null;
-  paidBy: string | null;
-  paidAt: string | null;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface PayrollRunSummary extends PayrollRun {
-  clientName: string;
-  lineCount: number;
-  totalsByCurrency: CurrencyTotal[];
-}
-
-export interface PayrollLine {
-  id: string;
-  payrollRunId: string;
-  employeeId: string;
-  employeeName: string;
-  employeeEmail: string;
-  countryCode: string;
-  currency: string;
-  grossCents: number;
-  employerCostCents: number;
-  notes: string | null;
-  updatedAt: string;
-}
-
-export interface PayrollRunDetail {
-  run: PayrollRun;
-  client: Client;
-  lines: PayrollLine[];
-  totalsByCurrency: CurrencyTotal[];
-}
-
-export interface AuditEntry {
-  id: string;
-  payrollRunId: string;
-  actorId: string;
-  actorName: string;
-  actorEmail: string;
-  actorRole: UserRole;
-  action: string;
-  beforeState: Record<string, unknown> | null;
-  afterState: Record<string, unknown> | null;
-  comment: string | null;
-  createdAt: string;
-}
-
-export interface CsvRowError {
-  row: number;
-  field: string;
-  message: string;
-}
-
-export interface CsvImportResponse {
-  run: PayrollRun;
-  lines: PayrollLine[];
-  totalsByCurrency: CurrencyTotal[];
-  previousLineCount: number;
-  importedLineCount: number;
-}
-
-export interface DashboardDeadline {
-  id: string;
-  clientId: string;
-  clientName: string;
-  periodMonth: string;
-  status: PayrollRunStatus;
-  version: number;
-  payDate: string;
-}
-
-export interface DashboardData {
-  countsByStatus: Record<PayrollRunStatus, number>;
-  upcomingDeadlines: DashboardDeadline[];
-}
+// Request and response types live in the API package (apps/api/src/contracts.ts)
+// so both sides compile against the same shapes.
+export type {
+  AuditEntry,
+  Client,
+  Country,
+  CsvImportResponse,
+  CsvRowError,
+  CurrencyTotal,
+  DashboardDeadline,
+  DemoUser,
+  Employee,
+  PayrollLine,
+  PayrollLineRow,
+  PayrollRun,
+  PayrollRunDetail,
+  PayrollRunStatus,
+  PayrollRunSummary,
+  User,
+  UserRole,
+} from "@payrun/contracts";
+export type { DashboardResponse as DashboardData } from "@payrun/contracts";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -200,16 +97,16 @@ export async function apiFetch<T>(
 
 export const api = {
   getDemoUsers: () =>
-    apiFetch<{ demoOnly: boolean; users: DemoUser[] }>("/api/auth/demo-users"),
+    apiFetch<DemoUsersResponse>("/api/auth/demo-users"),
   login: (email: string) =>
-    apiFetch<{ user: User }>("/api/auth/login", {
+    apiFetch<UserResponse>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ email }),
     }),
   logout: () => apiFetch<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
-  me: () => apiFetch<{ user: User }>("/api/auth/me"),
+  me: () => apiFetch<UserResponse>("/api/auth/me"),
 
-  getDashboard: () => apiFetch<DashboardData>("/api/dashboard"),
+  getDashboard: () => apiFetch<DashboardResponse>("/api/dashboard"),
 
   getCountries: () => apiFetch<{ countries: Country[] }>("/api/countries"),
   createCountry: (data: { code: string; name: string; currency: string }) =>
@@ -276,18 +173,18 @@ export const api = {
     if (filters.clientId) params.set("clientId", filters.clientId);
     if (filters.periodMonth) params.set("periodMonth", filters.periodMonth);
     const qs = params.toString();
-    return apiFetch<{ runs: PayrollRunSummary[] }>(
+    return apiFetch<RunListResponse>(
       `/api/runs${qs ? `?${qs}` : ""}`,
     );
   },
-  createRun: (data: { clientId: string; periodMonth: string }) =>
+  createRun: (data: CreateRunRequest) =>
     apiFetch<PayrollRunDetail>("/api/runs", {
       method: "POST",
       body: JSON.stringify(data),
     }),
   getRun: (id: string) => apiFetch<PayrollRunDetail>(`/api/runs/${id}`),
   getRunAudit: (id: string) =>
-    apiFetch<{ entries: AuditEntry[] }>(`/api/runs/${id}/audit`),
+    apiFetch<AuditResponse>(`/api/runs/${id}/audit`),
 
   addLine: (
     runId: string,
@@ -298,7 +195,7 @@ export const api = {
       version: number;
     },
   ) =>
-    apiFetch<{ line: PayrollLine; runVersion: number }>(
+    apiFetch<LineResponse>(
       `/api/runs/${runId}/lines`,
       {
         method: "POST",
@@ -310,7 +207,7 @@ export const api = {
     lineId: string,
     data: { grossCents?: number; notes?: string | null; version: number },
   ) =>
-    apiFetch<{ line: PayrollLine; runVersion: number }>(
+    apiFetch<LineResponse>(
       `/api/runs/${runId}/lines/${lineId}`,
       {
         method: "PATCH",
@@ -318,7 +215,7 @@ export const api = {
       },
     ),
   deleteLine: (runId: string, lineId: string, version: number) =>
-    apiFetch<{ deletedId: string; runVersion: number }>(
+    apiFetch<DeleteLineResponse>(
       `/api/runs/${runId}/lines/${lineId}`,
       {
         method: "DELETE",
@@ -332,27 +229,27 @@ export const api = {
     }),
 
   submitRun: (id: string, version: number) =>
-    apiFetch<{ run: PayrollRun }>(`/api/runs/${id}/submit`, {
+    apiFetch<RunResponse>(`/api/runs/${id}/submit`, {
       method: "POST",
       body: JSON.stringify({ version }),
     }),
   approveRun: (id: string, version: number, comment?: string) =>
-    apiFetch<{ run: PayrollRun }>(`/api/runs/${id}/approve`, {
+    apiFetch<RunResponse>(`/api/runs/${id}/approve`, {
       method: "POST",
       body: JSON.stringify({ version, comment: comment || null }),
     }),
   rejectRun: (id: string, version: number, comment: string) =>
-    apiFetch<{ run: PayrollRun }>(`/api/runs/${id}/reject`, {
+    apiFetch<RunResponse>(`/api/runs/${id}/reject`, {
       method: "POST",
       body: JSON.stringify({ version, comment }),
     }),
   reopenRun: (id: string, version: number) =>
-    apiFetch<{ run: PayrollRun }>(`/api/runs/${id}/reopen`, {
+    apiFetch<RunResponse>(`/api/runs/${id}/reopen`, {
       method: "POST",
       body: JSON.stringify({ version }),
     }),
   payRun: (id: string, version: number, idempotencyKey: string) =>
-    apiFetch<{ run: PayrollRun }>(`/api/runs/${id}/pay`, {
+    apiFetch<RunResponse>(`/api/runs/${id}/pay`, {
       method: "POST",
       headers: {
         "Idempotency-Key": idempotencyKey,

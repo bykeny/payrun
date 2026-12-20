@@ -1,6 +1,17 @@
 import { and, asc, count, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
+import type {
+  AuditResponse,
+  CreateRunRequest,
+  CsvImportResponse,
+  DeleteLineResponse,
+  LineResponse,
+  PayrollRunDetail,
+  RunListResponse,
+  RunResponse,
+  TransitionRequest,
+} from "../contracts";
 import type { Database } from "../db";
 import {
   auditLogs,
@@ -37,7 +48,7 @@ const uuidSchema = z.string().uuid();
 const createRunSchema = z.object({
   clientId: z.string().uuid(),
   periodMonth: z.string().min(1),
-});
+}) satisfies z.ZodType<CreateRunRequest>;
 
 const createLineSchema = z.object({
   employeeId: z.string().uuid(),
@@ -66,7 +77,7 @@ const deleteLineBodySchema = z
 const transitionBodySchema = z.object({
   version: z.number().int().min(1),
   comment: z.string().max(1000).nullable().optional(),
-});
+}) satisfies z.ZodType<TransitionRequest>;
 
 const importCsvSchema = z.object({
   csv: z.string(),
@@ -142,6 +153,28 @@ async function bumpRunVersion(
   }
 
   return updated;
+}
+
+/** Lines of a run joined with their employee, in display order. */
+function loadRunLines(executor: DbExecutor, runId: string) {
+  return executor
+    .select({
+      id: payrollLines.id,
+      payrollRunId: payrollLines.payrollRunId,
+      employeeId: payrollLines.employeeId,
+      employeeName: employees.name,
+      employeeEmail: employees.email,
+      countryCode: payrollLines.countryCode,
+      currency: payrollLines.currency,
+      grossCents: payrollLines.grossCents,
+      employerCostCents: payrollLines.employerCostCents,
+      notes: payrollLines.notes,
+      updatedAt: payrollLines.updatedAt,
+    })
+    .from(payrollLines)
+    .innerJoin(employees, eq(payrollLines.employeeId, employees.id))
+    .where(eq(payrollLines.payrollRunId, runId))
+    .orderBy(asc(employees.name));
 }
 
 export function createRunsRouter(db: Database): Router {
@@ -279,7 +312,7 @@ export function createRunsRouter(db: Database): Router {
         };
       });
 
-      res.json({ runs: enriched });
+      res.json({ runs: enriched } satisfies RunListResponse<Date>);
     }),
   );
 
@@ -340,25 +373,22 @@ export function createRunsRouter(db: Database): Router {
           )
           .orderBy(asc(employees.name));
 
-        const insertedLines =
-          activeEmployees.length > 0
-            ? await tx
-                .insert(payrollLines)
-                .values(
-                  activeEmployees.map((emp) => ({
-                    payrollRunId: createdRun.id,
-                    employeeId: emp.id,
-                    countryCode: emp.countryCode,
-                    currency: emp.currency,
-                    grossCents: emp.monthlyGrossCents,
-                    employerCostCents: calculateEmployerCostCents(
-                      emp.countryCode,
-                      emp.monthlyGrossCents,
-                    ),
-                  })),
-                )
-                .returning()
-            : [];
+        if (activeEmployees.length > 0) {
+          await tx.insert(payrollLines).values(
+            activeEmployees.map((emp) => ({
+              payrollRunId: createdRun.id,
+              employeeId: emp.id,
+              countryCode: emp.countryCode,
+              currency: emp.currency,
+              grossCents: emp.monthlyGrossCents,
+              employerCostCents: calculateEmployerCostCents(
+                emp.countryCode,
+                emp.monthlyGrossCents,
+              ),
+            })),
+          );
+        }
+        const lines = await loadRunLines(tx, createdRun.id);
 
         await tx.insert(auditLogs).values({
           payrollRunId: createdRun.id,
@@ -370,16 +400,18 @@ export function createRunsRouter(db: Database): Router {
             version: createdRun.version,
             periodMonth: createdRun.periodMonth,
             payDate: createdRun.payDate,
-            lineCount: insertedLines.length,
+            lineCount: lines.length,
           },
           comment: null,
         });
 
+        // Same shape as GET /api/runs/:id, so the client can render it as-is.
         return {
           run: createdRun,
-          lines: insertedLines,
-          totalsByCurrency: summarizeTotalsByCurrency(insertedLines),
-        };
+          client,
+          lines,
+          totalsByCurrency: summarizeTotalsByCurrency(lines),
+        } satisfies PayrollRunDetail<Date>;
       });
 
       res.status(201).json(result);
@@ -397,32 +429,18 @@ export function createRunsRouter(db: Database): Router {
         .select()
         .from(clients)
         .where(eq(clients.id, run.clientId));
+      if (!client) {
+        throw new Error(`Client ${run.clientId} of run ${run.id} is missing`);
+      }
 
-      const lines = await db
-        .select({
-          id: payrollLines.id,
-          payrollRunId: payrollLines.payrollRunId,
-          employeeId: payrollLines.employeeId,
-          employeeName: employees.name,
-          employeeEmail: employees.email,
-          countryCode: payrollLines.countryCode,
-          currency: payrollLines.currency,
-          grossCents: payrollLines.grossCents,
-          employerCostCents: payrollLines.employerCostCents,
-          notes: payrollLines.notes,
-          updatedAt: payrollLines.updatedAt,
-        })
-        .from(payrollLines)
-        .innerJoin(employees, eq(payrollLines.employeeId, employees.id))
-        .where(eq(payrollLines.payrollRunId, run.id))
-        .orderBy(asc(employees.name));
+      const lines = await loadRunLines(db, run.id);
 
       res.json({
         run,
         client,
         lines,
         totalsByCurrency: summarizeTotalsByCurrency(lines),
-      });
+      } satisfies PayrollRunDetail<Date>);
     }),
   );
 
@@ -452,7 +470,7 @@ export function createRunsRouter(db: Database): Router {
         .where(eq(auditLogs.payrollRunId, runId))
         .orderBy(asc(auditLogs.createdAt), asc(auditLogs.id));
 
-      res.json({ entries });
+      res.json({ entries } satisfies AuditResponse<Date>);
     }),
   );
 
@@ -536,7 +554,10 @@ export function createRunsRouter(db: Database): Router {
           comment: null,
         });
 
-        return { line, runVersion: updatedRun.version };
+        return {
+          line,
+          runVersion: updatedRun.version,
+        } satisfies LineResponse<Date>;
       });
 
       res.status(201).json(result);
@@ -640,7 +661,10 @@ export function createRunsRouter(db: Database): Router {
           comment: null,
         });
 
-        return { line: updatedLine, runVersion: updatedRun.version };
+        return {
+          line: updatedLine,
+          runVersion: updatedRun.version,
+        } satisfies LineResponse<Date>;
       });
 
       res.json(result);
@@ -710,7 +734,10 @@ export function createRunsRouter(db: Database): Router {
           comment: null,
         });
 
-        return { deletedId: deletedLine.id, runVersion: updatedRun.version };
+        return {
+          deletedId: deletedLine.id,
+          runVersion: updatedRun.version,
+        } satisfies DeleteLineResponse;
       });
 
       res.json(result);
@@ -839,7 +866,7 @@ export function createRunsRouter(db: Database): Router {
         return updated;
       });
 
-      res.json({ run: updatedRun });
+      res.json({ run: updatedRun } satisfies RunResponse<Date>);
     });
   }
 
@@ -923,24 +950,7 @@ export function createRunsRouter(db: Database): Router {
           comment: null,
         });
 
-        const hydratedLines = await tx
-          .select({
-            id: payrollLines.id,
-            payrollRunId: payrollLines.payrollRunId,
-            employeeId: payrollLines.employeeId,
-            employeeName: employees.name,
-            employeeEmail: employees.email,
-            countryCode: payrollLines.countryCode,
-            currency: payrollLines.currency,
-            grossCents: payrollLines.grossCents,
-            employerCostCents: payrollLines.employerCostCents,
-            notes: payrollLines.notes,
-            updatedAt: payrollLines.updatedAt,
-          })
-          .from(payrollLines)
-          .innerJoin(employees, eq(payrollLines.employeeId, employees.id))
-          .where(eq(payrollLines.payrollRunId, run.id))
-          .orderBy(asc(employees.name));
+        const hydratedLines = await loadRunLines(tx, run.id);
 
         return {
           run: updatedRun,
@@ -948,7 +958,7 @@ export function createRunsRouter(db: Database): Router {
           totalsByCurrency: summarizeTotalsByCurrency(hydratedLines),
           previousLineCount: beforeLineCount,
           importedLineCount: parsed.lines.length,
-        };
+        } satisfies CsvImportResponse<Date>;
       });
 
       res.json(result);
@@ -1103,7 +1113,7 @@ export function createRunsRouter(db: Database): Router {
         });
 
         const responseBody = JSON.parse(
-          JSON.stringify({ run: updated }),
+          JSON.stringify({ run: updated } satisfies RunResponse<Date>),
         ) as Record<string, unknown>;
 
         await tx.insert(idempotencyKeys).values({
