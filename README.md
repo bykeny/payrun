@@ -5,6 +5,10 @@ PayRun is an internal tool for an Employer-of-Record operations team that runs m
 **Live demo:** https://payrun.onrender.com
 *Hosted on a free plan: the first load can take about a minute while the server wakes up.*
 
+![PayRun main flow: Ops imports a CSV and submits, the client approves, Ops marks the run as paid, and the audit timeline records each step](docs/demo.gif)
+
+*Main flow: Ops imports a CSV and submits, the client approver approves, Ops marks the run as paid, and each step appears in the audit timeline.*
+
 ## Demo logins
 
 Login is email-only for demo purposes (no passwords). Use the role switcher in the top bar to move between users.
